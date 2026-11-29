@@ -5730,41 +5730,11 @@ class LabelingWidget(QtWidgets.QWidget):
                 union_shape.points[i].setX(rotated_x)
                 union_shape.points[i].setY(rotated_y)
         else:
-            # Create a blank mask
-            min_x = min([min(p[0] for p in poly) for poly in polygon_shapes])
-            min_y = min([min(p[1] for p in poly) for poly in polygon_shapes])
-            max_x = max([max(p[0] for p in poly) for poly in polygon_shapes])
-            max_y = max([max(p[1] for p in poly) for poly in polygon_shapes])
-
-            width = int(max_x - min_x + 10)
-            height = int(max_y - min_y + 10)
-            mask = np.zeros((height, width), dtype=np.uint8)
-
-            # Draw all polygons on the mask
-            for polygon in polygon_shapes:
-                contour = np.array(polygon, dtype=np.int32)
-                shifted_contour = contour - np.array(
-                    [min_x - 5, min_y - 5], dtype=np.int32
-                )
-                shifted_contour = shifted_contour.reshape((-1, 1, 2))
-                cv2.fillPoly(mask, [shifted_contour], 255)
-
-            # Find contours of the merged shape
-            merged_contours, _ = cv2.findContours(
-                mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE
-            )
-            if merged_contours:
-                largest_contour = max(merged_contours, key=cv2.contourArea)
-                epsilon = 0.001 * cv2.arcLength(largest_contour, True)
-                approx_contour = cv2.approxPolyDP(
-                    largest_contour, epsilon, True
-                )
-                approx_contour = approx_contour.reshape(-1, 2) + np.array(
-                    [min_x - 5, min_y - 5], dtype=np.int32
-                )
+            # 多边形并集：走画布融合模式那套掩膜逻辑，不相连的块全部保留
+            merged_points = self.canvas.merge_polygon_points(polygon_shapes)
+            if merged_points:
                 union_shape.points = [
-                    QtCore.QPointF(float(x), float(y))
-                    for x, y in approx_contour
+                    QtCore.QPointF(float(x), float(y)) for x, y in merged_points
                 ]
 
         # 合并文字（description）：按「文本合并顺序」里配置的标签方向排序，用 \n 分隔。

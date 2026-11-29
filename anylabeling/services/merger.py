@@ -3,6 +3,9 @@ import json
 import copy
 import math
 
+# 合并框内掩膜时，闭运算连通半径（像素）。从画笔配置读取，读不到时用这个值。
+MASK_MERGE_RADIUS_DEFAULT = 10
+
 def cross_product(o, a, b):
     return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
 
@@ -55,6 +58,178 @@ def get_bounding_box(shape):
     x_coords = [p[0] for p in points]
     y_coords = [p[1] for p in points]
     return [min(x_coords), min(y_coords), max(x_coords), max(y_coords)]
+
+# 两个旋转框自身水平方向夹角超过这个值，就当作不同方向的框，不放在一起合并
+# （漫画斜排文字角度常有十几度浮动，所以放宽）
+ROTATION_AXIS_TOL_RAD = math.radians(25.0)
+# 框倾斜超过这个角度才算"斜框"，几乎正放的框仍走普通矩形的轴对齐判定。
+# 界面上可以调（旋转框判定角度），这里是没设置时的兜底值
+ROTATION_TILT_TOL_DEFAULT_DEG = 2.0
+
+# 旧版本存过的值，读配置时自动换成新值
+ROTATION_MERGE_MODE_ALIASES = {
+    "LONG_AXIS": "HORIZONTAL",
+    "SHORT_AXIS": "VERTICAL",
+}
+
+
+def get_rotation_merge_setting(config):
+    """读取旋转框自己的合并方向设置。
+    HORIZONTAL = 沿旋转框自身的水平方向（沿字排列的方向）合并
+    VERTICAL   = 沿旋转框自身的垂直方向合并
+    SAME_AS_MAIN = 跟随上面的合并模式
+    """
+    value = config.get("ROTATION_MERGE_MODE", "SAME_AS_MAIN")
+    return ROTATION_MERGE_MODE_ALIASES.get(value, value)
+
+
+def _rotation_axis_radians(shape):
+    """取旋转框的主轴方向（弧度）。主轴取长边，保证同一条斜线上排布的字方向统一。
+    非旋转框或点数不足时返回 None。"""
+    if shape.get("shape_type") != "rotation":
+        return None
+    pts = shape.get("points") or []
+    if len(pts) < 4:
+        return None
+    e1x, e1y = pts[1][0] - pts[0][0], pts[1][1] - pts[0][1]
+    e2x, e2y = pts[2][0] - pts[1][0], pts[2][1] - pts[1][1]
+    l1 = math.hypot(e1x, e1y)
+    l2 = math.hypot(e2x, e2y)
+    if l1 == 0 and l2 == 0:
+        return None
+    angle = math.atan2(e1y, e1x)
+    # 第二条边比第一条边长时，主轴转到短边方向
+    if l2 > l1:
+        angle += math.pi / 2
+    return angle
+
+
+def _angle_diff_mod90(a, b):
+    """两个方向角的差异，按 90 度取模（矩形旋转 90 度等价）。"""
+    d = (a - b) % (math.pi / 2)
+    return min(d, math.pi / 2 - d)
+
+
+def get_oriented_box(shape, angle_rad):
+    """把 shape 的点投影到以 angle_rad 为水平轴的局部坐标系，返回局部 [u_min, v_min, u_max, v_max]。"""
+    cos_a = math.cos(angle_rad)
+    sin_a = math.sin(angle_rad)
+    us = []
+    vs = []
+    for p in shape.get("points") or []:
+        us.append(p[0] * cos_a + p[1] * sin_a)
+        vs.append(-p[0] * sin_a + p[1] * cos_a)
+    if not us:
+        box = get_bounding_box(shape)
+        return box
+    return [min(us), min(vs), max(us), max(vs)]
+
+
+def get_rotation_tilt_tol_rad(config):
+    """界面上"旋转框判定角度"的设置值，转成弧度。"""
+    try:
+        deg = float(config.get("ROTATION_TILT_TOL_DEG", ROTATION_TILT_TOL_DEFAULT_DEG))
+    except (TypeError, ValueError):
+        deg = ROTATION_TILT_TOL_DEFAULT_DEG
+    return math.radians(max(0.0, deg))
+
+
+def _is_tilted_axis(angle_rad, tol_rad=None):
+    """框自身水平方向偏离屏幕水平/竖直是否超过门限。不超过就当正放框。"""
+    if tol_rad is None:
+        tol_rad = math.radians(ROTATION_TILT_TOL_DEFAULT_DEG)
+    d = angle_rad % (math.pi / 2)
+    return min(d, math.pi / 2 - d) > tol_rad
+
+
+def get_rotation_judge_boxes(shape1, shape2, config, mode, allow_rotation=True):
+    """旋转框独立合并逻辑。
+
+    满足以下条件时走这一套，返回 (box1, box2, 判定方向)：
+      - 两个框都是旋转框，且都不是"几乎正放"的框（那种交给普通逻辑）；
+      - 两个框自身水平方向大致一致（同一段斜排文字）。
+    否则返回 (None, None, None)，表示按普通矩形的合并模式处理。
+
+    只要走这一套，坐标就换成框自己的坐标系：
+      HORIZONTAL -> 顺着框自身水平方向（字排列方向）相邻
+      VERTICAL   -> 顺着框自身垂直方向相邻（上下几行并成一块）
+    设置成"跟随上方合并模式"时，方向取 mode。
+    """
+    setting = get_rotation_merge_setting(config)
+    if setting == "SAME_AS_MAIN":
+        judge_mode = mode
+        if judge_mode not in ("HORIZONTAL", "VERTICAL"):
+            return None, None, None
+    elif setting in ("HORIZONTAL", "VERTICAL"):
+        judge_mode = setting
+    else:
+        return None, None, None
+
+    a1 = _rotation_axis_radians(shape1)
+    a2 = _rotation_axis_radians(shape2)
+    if a1 is None or a2 is None:
+        return None, None, None
+    tilt_tol = get_rotation_tilt_tol_rad(config)
+    if not _is_tilted_axis(a1, tilt_tol) or not _is_tilted_axis(a2, tilt_tol):
+        return None, None, None
+    if _angle_diff_mod90(a1, a2) > ROTATION_AXIS_TOL_RAD:
+        return None, None, None
+
+    if not allow_rotation:
+        # 多趟模式的后续趟次：旋转框已经按自己那套合并过，不再交给主模式重复处理
+        return None, None, "SKIP"
+
+    return get_oriented_box(shape1, a1), get_oriented_box(shape2, a1), judge_mode
+
+
+def get_common_rotation_axis(group_shapes):
+    """组内所有框都是旋转框且主轴一致时返回公共主轴角，否则返回 None。"""
+    axes = [_rotation_axis_radians(s) for s in group_shapes]
+    if not axes or any(a is None for a in axes):
+        return None
+    if all(_angle_diff_mod90(a, axes[0]) <= ROTATION_AXIS_TOL_RAD for a in axes):
+        return axes[0]
+    return None
+
+
+def build_merged_rotation_points(group_shapes):
+    """生成合并后的旋转框点，返回 (points, direction)。
+
+    主轴一致时沿自身坐标系做局部合并（宽高都是真实宽高，不会因倾斜被撑大）；
+    方向不一致时退回最小面积外接矩形。
+    """
+    all_points = [p for s in group_shapes for p in (s.get("points") or [])]
+    if not all_points:
+        return [], 0.0
+
+    axis = get_common_rotation_axis(group_shapes)
+    if axis is not None:
+        cos_a = math.cos(axis)
+        sin_a = math.sin(axis)
+        us = []
+        vs = []
+        for x, y in all_points:
+            us.append(x * cos_a + y * sin_a)
+            vs.append(-x * sin_a + y * cos_a)
+        u0, u1 = min(us), max(us)
+        v0, v1 = min(vs), max(vs)
+        local_corners = [(u0, v0), (u1, v0), (u1, v1), (u0, v1)]
+        points = []
+        for u, v in local_corners:
+            points.append([u * cos_a - v * sin_a, u * sin_a + v * cos_a])
+        return points, axis % (2 * math.pi)
+
+    center_x, center_y, width, height, mab_angle = get_mabr_from_points(all_points)
+    cos_a = math.cos(mab_angle)
+    sin_a = math.sin(mab_angle)
+    half_w = width / 2.0
+    half_h = height / 2.0
+    corners = [(-half_w, -half_h), (half_w, -half_h), (half_w, half_h), (-half_w, half_h)]
+    points = []
+    for dx, dy in corners:
+        points.append([dx * cos_a - dy * sin_a + center_x, dx * sin_a + dy * cos_a + center_y])
+    return points, mab_angle % (2 * math.pi)
+
 
 def get_mabr_from_points(points):
     """
@@ -361,7 +536,7 @@ def colors_can_merge(shape1, shape2, config):
     dh = min(dh, 360.0 - dh)
     return dh <= hue_tolerance
 
-def can_merge_shapes(shape1, shape2, mode, config):
+def can_merge_shapes(shape1, shape2, mode, config, allow_rotation=True):
     if not can_labels_merge(shape1.get('label', ''), shape2.get('label', ''), config):
         if config.get("ADVANCED_MERGE_OPTIONS", {}).get("debug_mode", False):
             print(f"    跳过: 标签规则不允许 -> {shape1.get('label','')} vs {shape2.get('label','')}")
@@ -372,7 +547,14 @@ def can_merge_shapes(shape1, shape2, mode, config):
             print(f"    跳过: 文字颜色不同 -> {get_shape_fg_color(shape1)} vs {get_shape_fg_color(shape2)}")
         return False
 
-    box1, box2 = get_bounding_box(shape1), get_bounding_box(shape2)
+    # 倾斜的旋转框走自己那套方向和判定；其余框走普通矩形的合并模式
+    rot_box1, rot_box2, rot_mode = get_rotation_judge_boxes(shape1, shape2, config, mode, allow_rotation)
+    if rot_mode == "SKIP":
+        return False
+    if rot_mode is not None:
+        box1, box2, mode = rot_box1, rot_box2, rot_mode
+    else:
+        box1, box2 = get_bounding_box(shape1), get_bounding_box(shape2)
 
     if mode == "VERTICAL":
         return vertical_can_merge(box1, box2, config.get("VERTICAL_MERGE_PARAMS", {}), config.get("ADVANCED_MERGE_OPTIONS", {}))
@@ -380,7 +562,7 @@ def can_merge_shapes(shape1, shape2, mode, config):
         return horizontal_can_merge(box1, box2, config.get("HORIZONTAL_MERGE_PARAMS", {}), config.get("ADVANCED_MERGE_OPTIONS", {}))
     return False
 
-def perform_merge(shapes, mode, config):
+def perform_merge(shapes, mode, config, allow_rotation=True):
     # 过滤掉None值
     shapes = [shape for shape in shapes if shape is not None]
 
@@ -413,7 +595,7 @@ def perform_merge(shapes, mode, config):
     for i in range(len(shapes_to_merge)):
         for j in range(i + 1, len(shapes_to_merge)):
             if find(i) != find(j):
-                if can_merge_shapes(shapes_to_merge[i], shapes_to_merge[j], mode, config):
+                if can_merge_shapes(shapes_to_merge[i], shapes_to_merge[j], mode, config, allow_rotation):
                     union(i, j)
 
     # Group shapes by their root parent
@@ -500,28 +682,8 @@ def perform_merge(shapes, mode, config):
                 merged_shape["attributes"] = _attrs
 
             if output_shape_type == "rotation":
-                # Check if all shapes in the group have the same direction
-                first_direction = group_shapes[0].get('direction')
-                all_same_direction = all(s.get('direction') == first_direction for s in group_shapes)
-
-                center_x, center_y, width, height, mab_angle_radians = get_mabr_from_points(all_points)
-                
-                final_angle = mab_angle_radians
-                if all_same_direction:
-                    final_angle = first_direction if first_direction is not None else 0
-
-                # Calculate corners for the new rotated rectangle
-                cos_angle = math.cos(final_angle)
-                sin_angle = math.sin(final_angle)
-                half_w = width / 2
-                half_h = height / 2
-                corners = [[-half_w, -half_h], [half_w, -half_h], [half_w, half_h], [-half_w, half_h]]
-                rotated_points = []
-                for dx, dy in corners:
-                    rotated_x = dx * cos_angle - dy * sin_angle + center_x
-                    rotated_y = dx * sin_angle + dy * cos_angle + center_y
-                    rotated_points.append([rotated_x, rotated_y])
-
+                # 旋转框合并：同向时沿自身主轴做局部合并，不同向时退回最小面积外接矩形
+                rotated_points, final_angle = build_merged_rotation_points(group_shapes)
                 merged_shape['points'] = rotated_points
                 merged_shape['shape_type'] = 'rotation'
                 merged_shape['direction'] = final_angle
@@ -544,9 +706,13 @@ def perform_merge(shapes, mode, config):
 
     return final_shapes, total_merge_count, merge_details
 
-def get_merge_edge_metrics(shape1, shape2, mode, config):
+def get_merge_edge_metrics(shape1, shape2, mode, config, allow_rotation=True):
     """计算两个可合并框之间的方向/间隙距离/重叠率，供预览标注使用。"""
-    box1, box2 = get_bounding_box(shape1), get_bounding_box(shape2)
+    rot_box1, rot_box2, rot_mode = get_rotation_judge_boxes(shape1, shape2, config, mode, allow_rotation)
+    if rot_mode is not None:
+        box1, box2, mode = rot_box1, rot_box2, rot_mode
+    else:
+        box1, box2 = get_bounding_box(shape1), get_bounding_box(shape2)
     if mode == "VERTICAL":
         params = config.get("VERTICAL_MERGE_PARAMS", {})
         eps = params.get("overlap_epsilon", 0.0)
@@ -568,6 +734,9 @@ def get_merge_edge_metrics(shape1, shape2, mode, config):
     return "", 0.0, 0.0
 
 def _node_as_shape(node):
+    """把预览节点还原成一个 shape 参与判定。旋转节点保留旋转属性，避免退化成正交矩形。"""
+    if node.get("repr") is not None:
+        return node["repr"]
     box = node["box"]
     return {
         "label": node["label"],
@@ -576,20 +745,45 @@ def _node_as_shape(node):
         "shape_type": "rectangle",
     }
 
-def analyze_merge(shapes, config):
+
+def _build_repr_for_group(group_shapes):
+    """为已折叠的节点构造代表框：同向旋转组用局部合并结果，其他用轴对齐包围盒。"""
+    base = copy.deepcopy(group_shapes[0])
+    if get_common_rotation_axis(group_shapes) is not None:
+        points, direction = build_merged_rotation_points(group_shapes)
+        base["points"] = points
+        base["shape_type"] = "rotation"
+        base["direction"] = direction
+        return base
+
+    boxes = [get_bounding_box(s) for s in group_shapes]
+    box = [min(b[0] for b in boxes), min(b[1] for b in boxes),
+           max(b[2] for b in boxes), max(b[3] for b in boxes)]
+    base["points"] = [[box[0], box[1]], [box[2], box[1]], [box[2], box[3]], [box[0], box[3]]]
+    base["shape_type"] = "rectangle"
+    base.pop("direction", None)
+    return base
+
+def analyze_merge(shapes, config, merge_all=False):
     """预览用：不写文件、不实际合并，返回 (groups, edges)。
 
     groups: 最终合并组，每组是若干原始 shape 组成的列表（组内会合并成一个框）。
     edges:  直接合并边列表，每项 (box_a, box_b, direction, gap, overlap_ratio)，
             box_a/box_b 为该边两端的矩形 [x_min, y_min, x_max, y_max]。
+    merge_all: 为 True 时不再按 OUTPUT_SHAPE_TYPE 过滤，所有传入的 shape 都参与
+            分组（合并框内 mask 时用，传入的是纯框列表）。
     """
     shapes = [s for s in shapes if s is not None]
-    output_shape_type = config.get("OUTPUT_SHAPE_TYPE", "rectangle")
-    mergeable = [s for s in shapes if s.get("shape_type") == output_shape_type]
-    non_mergeable = [s for s in shapes if s.get("shape_type") != output_shape_type]
+    if merge_all:
+        mergeable = list(shapes)
+        non_mergeable = []
+    else:
+        output_shape_type = config.get("OUTPUT_SHAPE_TYPE", "rectangle")
+        mergeable = [s for s in shapes if s.get("shape_type") == output_shape_type]
+        non_mergeable = [s for s in shapes if s.get("shape_type") != output_shape_type]
 
     mode = config.get("MERGE_MODE", "NONE")
-    if not mergeable or mode == "NONE":
+    if not mergeable or (mode == "NONE" and get_rotation_merge_setting(config) == "SAME_AS_MAIN"):
         return [[s] for s in shapes], []
 
     # 初始节点：每个框一个节点
@@ -601,6 +795,7 @@ def analyze_merge(shapes, config):
             "box": box,
             "label": s.get("label", ""),
             "attributes": s.get("attributes"),
+            "repr": s,
         })
 
     edges = []
@@ -614,11 +809,14 @@ def analyze_merge(shapes, config):
     elif mode == "HORIZONTAL_THEN_VERTICAL":
         passes = ["HORIZONTAL", "VERTICAL"]
     else:
-        passes = []
+        # 主模式为「无」：仍需跑一趟，让倾斜旋转框按自己那套设置合并
+        passes = ["NONE"]
 
-    for m in passes:
+    for pass_index, m in enumerate(passes):
         if len(nodes) <= 1:
             break
+        # 旋转框按自己那套方向合并，只在第一趟生效，避免多趟模式里被重复合并
+        allow_rotation = pass_index == 0
         n = len(nodes)
         parent = list(range(n))
 
@@ -641,8 +839,8 @@ def analyze_merge(shapes, config):
                     continue
                 sa = _node_as_shape(nodes[i])
                 sb = _node_as_shape(nodes[j])
-                if can_merge_shapes(sa, sb, m, config):
-                    direction, gap, overlap = get_merge_edge_metrics(sa, sb, m, config)
+                if can_merge_shapes(sa, sb, m, config, allow_rotation):
+                    direction, gap, overlap = get_merge_edge_metrics(sa, sb, m, config, allow_rotation)
                     edges.append((list(nodes[i]["box"]), list(nodes[j]["box"]), direction, gap, overlap))
                     union(i, j)
 
@@ -671,6 +869,7 @@ def analyze_merge(shapes, config):
                 "box": box,
                 "label": label,
                 "attributes": nodes[idxs[0]]["attributes"],
+                "repr": _build_repr_for_group(merged_shapes),
             })
         nodes = new_nodes
 
@@ -679,6 +878,345 @@ def analyze_merge(shapes, config):
         groups.append([s])
 
     return groups, edges
+
+def _mask_polygon_to_mask(points, height, width):
+    """把多边形点栅格化成整图掩膜。与画布融合模式同一套逻辑。"""
+    import numpy as np
+    import cv2
+
+    mask = np.zeros((height, width), dtype=np.uint8)
+    pts = np.array(points, dtype=np.int32).reshape((-1, 1, 2))
+    cv2.fillPoly(mask, [pts], 255)
+    return mask
+
+
+def get_mask_merge_gap(config, rotation_active=False):
+    """合并多边形允许的间距（像素）：只取当前生效模式的间隙设置。
+
+    没有旋转框时，旋转框合并模式不参与，避免横排参数串到垂直合并里。
+    """
+    def _read(params, key):
+        try:
+            return int(params.get(key, 10))
+        except (TypeError, ValueError):
+            return 10
+
+    h_gap = _read(config.get("HORIZONTAL_MERGE_PARAMS", {}), "max_horizontal_gap")
+    v_gap = _read(config.get("VERTICAL_MERGE_PARAMS", {}), "max_vertical_gap")
+    mode = config.get("MERGE_MODE", "NONE")
+    rot_mode = get_rotation_merge_setting(config)
+
+    directions = set()
+    if mode in ("HORIZONTAL", "HORIZONTAL_THEN_VERTICAL", "VERTICAL_THEN_HORIZONTAL"):
+        directions.add("H")
+    if mode in ("VERTICAL", "HORIZONTAL_THEN_VERTICAL", "VERTICAL_THEN_HORIZONTAL"):
+        directions.add("V")
+    if rotation_active and rot_mode in ("HORIZONTAL", "VERTICAL"):
+        directions.add("H" if rot_mode == "HORIZONTAL" else "V")
+    if not directions:
+        directions = {"H", "V"}
+
+    gaps = []
+    if "H" in directions:
+        gaps.append(h_gap)
+    if "V" in directions:
+        gaps.append(v_gap)
+    return max(0, max(gaps))
+
+
+def _merge_masks_fusion(points_list, height, width, gap, axis=0.0):
+    """按间距把多片 mask 沿字排列方向串起来；只返回至少两片相连的结果。
+
+    每项为 (点列表, 原始下标列表)。核是顺着主轴的长条，只沿字方向连通，
+    不会把上下相邻几行串成一片。
+    """
+    import numpy as np
+    import cv2
+
+    valid = [(i, pts) for i, pts in enumerate(points_list) if len(pts) >= 3]
+    if len(valid) < 2:
+        return []
+
+    cos_a, sin_a = math.cos(axis), math.sin(axis)
+
+    def to_local(p):
+        x, y = p
+        return x * cos_a + y * sin_a, -x * sin_a + y * cos_a
+
+    def to_global(u, v):
+        return u * cos_a - v * sin_a, u * sin_a + v * cos_a
+
+    local_sets = [[to_local(p) for p in pts] for _, pts in valid]
+    us = [q[0] for pts in local_sets for q in pts]
+    vs = [q[1] for pts in local_sets for q in pts]
+    u0, v0 = int(math.floor(min(us))) - 2, int(math.floor(min(vs))) - 2
+    u1, v1 = int(math.ceil(max(us))) + 3, int(math.ceil(max(vs))) + 3
+    pw, ph = u1 - u0, v1 - v0
+    if pw <= 0 or ph <= 0:
+        return []
+
+    mask = np.zeros((ph, pw), dtype=np.uint8)
+    reps = {}
+    for (i, _), pts in zip(valid, local_sets):
+        arr = np.array(
+            [[u - u0, v - v0] for u, v in pts], dtype=np.int32
+        ).reshape((-1, 1, 2))
+        one = np.zeros((ph, pw), dtype=np.uint8)
+        cv2.fillPoly(one, [arr], 255)
+        mask = np.maximum(mask, one)
+        # 多边形质心可能落在字的空心处，取该片 mask 内真实像素作代表点
+        ys, xs = np.where(one > 0)
+        if len(xs):
+            reps[i] = (int(xs[0]), int(ys[0]))
+
+    # 只补两块之间那段缝隙，不对原 mask 做膨胀+腐蚀，
+    # 否则文字的坑洼边缘会被磨平、轮廓全变。
+    gap_px = max(0, int(gap))
+    kernel = cv2.getStructuringElement(
+        cv2.MORPH_ELLIPSE, (gap_px + 1, 5)
+    )
+    for _ in range(len(valid)):
+        count, labels = cv2.connectedComponents(mask, connectivity=8)
+        comp_ids = sorted(set(
+            int(labels[y, x]) for x, y in reps.values()
+            if 0 <= x < pw and 0 <= y < ph and labels[y, x] > 0
+        ))
+        if len(comp_ids) <= 1:
+            break
+
+        bounds = {}
+        for lab in comp_ids:
+            ys, xs = np.where(labels == lab)
+            bounds[lab] = (int(xs.min()), int(xs.max()), int(ys.min()), int(ys.max()))
+
+        # 每轮每块只膨胀一次，避免两两膨胀造成输入间距时卡死
+        dilated = {
+            lab: cv2.dilate((labels == lab).astype(np.uint8), kernel)
+            for lab in comp_ids
+        }
+        bridge = np.zeros_like(mask)
+        found = False
+        for ai in range(len(comp_ids)):
+            for bi in range(ai + 1, len(comp_ids)):
+                la, lb = comp_ids[ai], comp_ids[bi]
+                ua0, ua1, va0, va1 = bounds[la]
+                ub0, ub1, vb0, vb1 = bounds[lb]
+                # 沿字方向的边缘间距才受间距设置限制；
+                # 另一方向错开的相邻列（边缘无重叠）直接排除
+                u_gap = max(ua0 - ub1, ub0 - ua1, 0)
+                v_gap = max(va0 - vb1, vb0 - va1, 0)
+                if u_gap > gap_px or v_gap > 6:
+                    continue
+                bridge = np.maximum(bridge, np.minimum(dilated[la], dilated[lb]))
+                found = True
+        if not found:
+            break
+        mask = np.maximum(mask, bridge)
+
+    count, labels = cv2.connectedComponents(mask, connectivity=8)
+    members = {}
+    for i, (ix, iy) in reps.items():
+        if 0 <= ix < pw and 0 <= iy < ph:
+            lab = int(labels[iy, ix])
+            if lab > 0:
+                members.setdefault(lab, []).append(i)
+
+    results = []
+    for lab, mem in members.items():
+        if len(mem) < 2:
+            continue
+        component = ((labels == lab) & (mask > 0)).astype(np.uint8) * 255
+        contours, _ = cv2.findContours(
+            component, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE
+        )
+        for contour in contours:
+            if len(contour) < 3:
+                continue
+            results.append((
+                [
+                    (float(x), float(y))
+                    for x, y in (
+                        to_global(px + u0, py + v0)
+                        for px, py in contour.reshape(-1, 2)
+                    )
+                ],
+                mem,
+            ))
+    return results
+
+
+def _point_in_shape(point, shape):
+    """点是否落在框内；旋转框按自身方向判断，避免斜框外接矩形互相串。"""
+    x, y = point
+    axis = _rotation_axis_radians(shape)
+    if axis is not None:
+        u0, v0, u1, v1 = get_oriented_box(shape, axis)
+        cos_a, sin_a = math.cos(axis), math.sin(axis)
+        u = x * cos_a + y * sin_a
+        v = -x * sin_a + y * cos_a
+        return u0 <= u <= u1 and v0 <= v <= v1
+    x1, y1, x2, y2 = get_bounding_box(shape)
+    return x1 <= x <= x2 and y1 <= y <= y2
+
+
+def plan_mask_merge(shapes, config, height=0, width=0):
+    """合并多边形的统一规划：框分组 + mask 归属 + 按间距连通的结果。
+
+    预览和实际写入都用这一份结果，保证参数调整后两边一致。
+    返回 (groups, group_of_mask, fused, boxes, masks, edges)。
+    """
+    masks = [s for s in shapes if s.get("shape_type") == "polygon"]
+    boxes = [s for s in shapes if s.get("shape_type") != "polygon"]
+    if not masks or not boxes:
+        return [], {}, [], boxes, masks, []
+
+    # 掩膜按框的合并模式分组：同一列/同一行且真正有重叠的框才并组，
+    # 重叠为 0 的相邻列强行排除，避免跨列连成一片。
+    poly_config = dict(config)
+    poly_config["HORIZONTAL_MERGE_PARAMS"] = dict(config.get("HORIZONTAL_MERGE_PARAMS", {}))
+    poly_config["VERTICAL_MERGE_PARAMS"] = dict(config.get("VERTICAL_MERGE_PARAMS", {}))
+    allow_cross_box = config.get("ADVANCED_MERGE_OPTIONS", {}).get("allow_cross_box", False)
+    min_overlap = 0 if allow_cross_box else 1
+    poly_config["HORIZONTAL_MERGE_PARAMS"]["min_height_overlap_ratio"] = max(
+        min_overlap, poly_config["HORIZONTAL_MERGE_PARAMS"].get("min_height_overlap_ratio", 0)
+    )
+    poly_config["VERTICAL_MERGE_PARAMS"]["min_width_overlap_ratio"] = max(
+        min_overlap, poly_config["VERTICAL_MERGE_PARAMS"].get("min_width_overlap_ratio", 0)
+    )
+    groups, edges = analyze_merge(boxes, poly_config, merge_all=True)
+
+    group_of_mask = {}
+    for gi, group in enumerate(groups):
+        for mi, mask in enumerate(masks):
+            if mi in group_of_mask:
+                continue
+            pts = mask.get("points") or []
+            if len(pts) < 3:
+                continue
+            cx = sum(p[0] for p in pts) / len(pts)
+            cy = sum(p[1] for p in pts) / len(pts)
+            if any(_point_in_shape((cx, cy), box) for box in group):
+                group_of_mask[mi] = gi
+
+    if not height or not width:
+        all_pts = [p for s in shapes for p in (s.get("points") or [])]
+        if not all_pts:
+            return groups, group_of_mask, [], boxes, masks, edges
+        height = int(max(p[1] for p in all_pts)) + 1
+        width = int(max(p[0] for p in all_pts)) + 1
+
+    fused = []
+    for gi, group in enumerate(groups):
+        idxs = [mi for mi, g in group_of_mask.items() if g == gi]
+        if len(idxs) < 2:
+            continue
+        points_list = [masks[mi].get("points") for mi in idxs]
+
+        has_rotation = any(b.get("shape_type") == "rotation" for b in group)
+        gap = get_mask_merge_gap(config, has_rotation)
+        axis = None
+        if has_rotation:
+            # 旋转框里的掩膜：沿旋转框自身方向，方向由旋转框合并模式决定
+            for box in group:
+                a = _rotation_axis_radians(box)
+                if a is not None:
+                    axis = a
+                    break
+            if axis is not None:
+                rot_mode = get_rotation_merge_setting(config)
+                if rot_mode == "SAME_AS_MAIN":
+                    rot_mode = config.get("MERGE_MODE", "HORIZONTAL")
+                if rot_mode == "VERTICAL":
+                    axis += math.pi / 2
+        if axis is None:
+            # 普通水平矩形里的掩膜：按主合并模式走
+            mode = config.get("MERGE_MODE", "NONE")
+            if mode == "VERTICAL":
+                axis = math.pi / 2
+            elif mode == "HORIZONTAL":
+                axis = 0.0
+            else:
+                x1, y1, x2, y2 = get_bounding_box(group[0])
+                axis = math.pi / 2 if (y2 - y1) > (x2 - x1) else 0.0
+        for points, members in _merge_masks_fusion(points_list, height, width, gap, axis):
+            fused.append({
+                "points": points,
+                "members": [idxs[i] for i in members],
+                "group": gi,
+            })
+
+    return groups, group_of_mask, fused, boxes, masks, edges
+
+
+def process_mask_merge(file_path, config):
+    """合并多边形：只合并框内的 mask，框本身不动。
+
+    按「水平框合并模式 + 旋转框合并模式」把框分组，每组框内的所有 mask
+    用融合模式合成一片。同一片 mask 只归属一个组。
+    """
+    try:
+        with open(file_path, 'r', encoding='utf-8') as f:
+            data = json.load(f)
+    except Exception as e:
+        return False, f"读取文件失败: {e}", "读取失败"
+
+    if 'shapes' not in data or not data['shapes']:
+        return False, "文件中无标注框", "页面上未检出标签"
+
+    shapes = data['shapes']
+    masks = [s for s in shapes if s.get('shape_type') == 'polygon']
+    if not masks:
+        return False, "文件中无 mask 多边形", "页面上未检出 mask"
+
+    # 分组用的框：所有非 mask 的框（矩形 / 旋转矩形都算），按现有合并模式分组
+    boxes = [s for s in shapes if s.get('shape_type') != 'polygon']
+    if not boxes:
+        return False, "文件中无文字框", "页面上未检出文字框"
+
+    mode = config.get("MERGE_MODE", "NONE")
+    if mode == "NONE" and get_rotation_merge_setting(config) == "SAME_AS_MAIN":
+        return False, "合并模式为NONE", "合并模式错误"
+
+    height = int(data.get('imageHeight') or 0)
+    width = int(data.get('imageWidth') or 0)
+    groups, group_of_mask, fused, boxes, masks, _ = plan_mask_merge(
+        shapes, config, height, width
+    )
+
+    # 先放所有框，框原样不动
+    final_shapes = copy.deepcopy(boxes)
+    merged_count = 0
+    detail_lines = []
+
+    # 按每组连通结果生成新 mask；不在间距内的 mask 原样保留
+    used = set()
+    for item in fused:
+        members = item["members"]
+        used.update(members)
+        new_mask = copy.deepcopy(masks[members[0]])
+        new_mask['points'] = [[float(x), float(y)] for x, y in item["points"]]
+        final_shapes.append(new_mask)
+        merged_count += len(members) - 1
+        detail_lines.append(f"  组{item['group'] + 1}: {len(members)}片mask → 1片")
+
+    for mi, mask in enumerate(masks):
+        if mi not in used:
+            final_shapes.append(copy.deepcopy(mask))
+
+    if merged_count == 0:
+        return False, "未发生任何掩膜合并", "页面上未检出符合的 mask"
+
+    data['shapes'] = final_shapes
+    try:
+        with open(file_path, 'w', encoding='utf-8') as f:
+            json.dump(data, f, indent=2, ensure_ascii=False)
+    except Exception as e:
+        return False, f"写入文件失败: {e}", "写入失败"
+
+    message_lines = [f"  {len(masks)}片mask → {len(masks) - merged_count}片"]
+    message_lines.extend(detail_lines)
+    return True, "\n".join(message_lines), ""
+
 
 def process_file(file_path, config):
     try:
@@ -692,9 +1230,13 @@ def process_file(file_path, config):
 
     initial_shapes = copy.deepcopy(data['shapes'])
     initial_count = len(initial_shapes)
-    
+
+    # 合并多边形：只合并框内的 mask，框本身不动
+    if config.get("OUTPUT_SHAPE_TYPE") == "polygon":
+        return process_mask_merge(file_path, config)
+
     mode = config.get("MERGE_MODE", "NONE")
-    if mode == "NONE":
+    if mode == "NONE" and get_rotation_merge_setting(config) == "SAME_AS_MAIN":
         return False, "合并模式为NONE", "合并模式错误"
 
     all_merge_details = []  # 收集所有合并详情
@@ -709,19 +1251,22 @@ def process_file(file_path, config):
         total_merged += count
         all_merge_details.extend(details)
     elif mode == "VERTICAL_THEN_HORIZONTAL":
-        temp, count1, details1 = perform_merge(initial_shapes, "VERTICAL", config)
-        final_shapes, count2, details2 = perform_merge(temp, "HORIZONTAL", config)
+        temp, count1, details1 = perform_merge(initial_shapes, "VERTICAL", config, True)
+        final_shapes, count2, details2 = perform_merge(temp, "HORIZONTAL", config, False)
         total_merged += (count1 + count2)
         all_merge_details.extend(details1)
         all_merge_details.extend(details2)
     elif mode == "HORIZONTAL_THEN_VERTICAL":
-        temp, count1, details1 = perform_merge(initial_shapes, "HORIZONTAL", config)
-        final_shapes, count2, details2 = perform_merge(temp, "VERTICAL", config)
+        temp, count1, details1 = perform_merge(initial_shapes, "HORIZONTAL", config, True)
+        final_shapes, count2, details2 = perform_merge(temp, "VERTICAL", config, False)
         total_merged += (count1 + count2)
         all_merge_details.extend(details1)
         all_merge_details.extend(details2)
     else:
-        final_shapes = initial_shapes
+        # 主合并模式为「无」时，倾斜旋转框仍按它自己那套设置合并
+        final_shapes, count, details = perform_merge(initial_shapes, "NONE", config, True)
+        total_merged += count
+        all_merge_details.extend(details)
 
     if total_merged == 0:
         return False, "未发生任何合并", "页面上未检出符合的标签"

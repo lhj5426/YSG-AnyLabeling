@@ -52,6 +52,12 @@ class MergeDialog(QtWidgets.QDialog):
             self.tr("组合标签 (label1+label2)"): "COMBINE",
             self.tr("优先使用非默认标签"): "PREFER_NON_DEFAULT",
         }
+        # 旋转框（斜框）单独一套合并方向，方向和普通矩形分开设置
+        self.rotation_mode_map = {
+            self.tr("跟随上方合并模式"): "SAME_AS_MAIN",
+            self.tr("水平合并"): "HORIZONTAL",
+            self.tr("垂直合并"): "VERTICAL",
+        }
 
         # --- Main Settings --- #
         main_group = QtWidgets.QGroupBox("主要设置")
@@ -62,7 +68,26 @@ class MergeDialog(QtWidgets.QDialog):
         self.merge_mode = QtWidgets.QComboBox()
         for text, data in self.merge_mode_map.items():
             self.merge_mode.addItem(text, userData=data)
-        main_layout.addRow("合并模式:", self.merge_mode)
+        main_layout.addRow("水平框合并模式:", self.merge_mode)
+
+        self.rotation_merge_mode = QtWidgets.QComboBox()
+        for text, data in self.rotation_mode_map.items():
+            self.rotation_merge_mode.addItem(text, userData=data)
+        self.rotation_merge_mode.setToolTip(
+            "只对旋转矩形生效，普通矩形仍用上面的合并模式。\n"
+            "水平合并 = 顺着框的斜线方向串成一串。\n"
+            "垂直合并 = 垂直斜线方向合并，斜排的几行字并成一块。"
+        )
+        main_layout.addRow("旋转框合并模式:", self.rotation_merge_mode)
+
+        self.rotation_tilt_tol = QtWidgets.QSpinBox()
+        self.rotation_tilt_tol.setRange(0, 45)
+        self.rotation_tilt_tol.setValue(2)
+        self.rotation_tilt_tol.setToolTip(
+            "框倾斜超过这个角度才算旋转框，走旋转框合并模式；\n"
+            "小于这个角度当正放框，走上方的水平框合并模式。"
+        )
+        main_layout.addRow("旋转框判定角度:", self.rotation_tilt_tol)
         left_column.addWidget(main_group)
 
         # --- Text Reading Order Settings ---
@@ -346,12 +371,15 @@ class MergeDialog(QtWidgets.QDialog):
 
         # --- Advanced Options --- 移到右侧栏
         advanced_group = QtWidgets.QGroupBox("高级选项")
-        advanced_layout = QtWidgets.QVBoxLayout(advanced_group)
-        advanced_layout.setSpacing(4)
+        advanced_layout = QtWidgets.QHBoxLayout(advanced_group)
+        advanced_layout.setSpacing(8)
         advanced_layout.setContentsMargins(8, 6, 8, 6)
         self.allow_negative_gap = QtWidgets.QCheckBox("允许负间隙")
         self.allow_negative_gap.setChecked(True)
         advanced_layout.addWidget(self.allow_negative_gap)
+        self.allow_cross_box = QtWidgets.QCheckBox("允许跨框")
+        self.allow_cross_box.setChecked(False)
+        advanced_layout.addWidget(self.allow_cross_box)
 
         right_column.addWidget(advanced_group)
 
@@ -364,13 +392,23 @@ class MergeDialog(QtWidgets.QDialog):
         self.output_type_group = QtWidgets.QButtonGroup(self)
         self.radio_output_rectangle = QtWidgets.QRadioButton("合并水平矩形")
         self.radio_output_rotation = QtWidgets.QRadioButton("合并旋转矩形")
-        
+        self.radio_output_polygon = QtWidgets.QRadioButton("合并多边形")
+        self.radio_output_polygon.setToolTip(
+            "只合并框内的 mask 多边形，框本身不动。\n"
+            "框按上面的水平框/旋转框合并模式分组，每组框内的 mask 合成一片。"
+        )
+
         self.radio_output_rectangle.setChecked(True) # Default to rectangle
-        
+
         self.output_type_group.addButton(self.radio_output_rectangle, 1)
         self.output_type_group.addButton(self.radio_output_rotation, 2)
-        
-        result_type_layout.addWidget(self.radio_output_rectangle)
+        self.output_type_group.addButton(self.radio_output_polygon, 3)
+
+        first_row = QtWidgets.QHBoxLayout()
+        first_row.setSpacing(4)
+        first_row.addWidget(self.radio_output_rectangle)
+        first_row.addWidget(self.radio_output_polygon)
+        result_type_layout.addLayout(first_row)
         result_type_layout.addWidget(self.radio_output_rotation)
         
         right_column.addWidget(result_type_group)
@@ -610,10 +648,17 @@ class MergeDialog(QtWidgets.QDialog):
 
         config["ADVANCED_MERGE_OPTIONS"] = {
             "allow_negative_gap": self.allow_negative_gap.isChecked(),
+            "allow_cross_box": self.allow_cross_box.isChecked(),
             "debug_mode": False # Not exposed in UI
         }
 
-        config["OUTPUT_SHAPE_TYPE"] = "rectangle" if self.output_type_group.checkedId() == 1 else "rotation"
+        _out_id = self.output_type_group.checkedId()
+        config["OUTPUT_SHAPE_TYPE"] = (
+            "polygon" if _out_id == 3
+            else ("rotation" if _out_id == 2 else "rectangle")
+        )
+        config["ROTATION_MERGE_MODE"] = self.rotation_merge_mode.currentData()
+        config["ROTATION_TILT_TOL_DEG"] = self.rotation_tilt_tol.value()
 
         return config
 
@@ -645,7 +690,13 @@ class MergeDialog(QtWidgets.QDialog):
             "max_horizontal_gap": self.max_horizontal_gap.value(),
             "min_height_overlap_ratio": self.min_height_overlap_ratio.value(),
             "allow_negative_gap": self.allow_negative_gap.isChecked(),
-            "output_shape_type": "rectangle" if self.output_type_group.checkedId() == 1 else "rotation",
+            "allow_cross_box": self.allow_cross_box.isChecked(),
+            "output_shape_type": (
+                "polygon" if self.output_type_group.checkedId() == 3
+                else ("rotation" if self.output_type_group.checkedId() == 2 else "rectangle")
+            ),
+            "rotation_merge_mode": self.rotation_merge_mode.currentData(),
+            "rotation_tilt_tol_deg": self.rotation_tilt_tol.value(),
         }
         
         # 直接读写配置文件，避免get_config的副作用
@@ -688,6 +739,17 @@ class MergeDialog(QtWidgets.QDialog):
             if self.merge_mode.itemData(i) == merge_mode:
                 self.merge_mode.setCurrentIndex(i)
                 break
+
+        # 加载旋转框合并模式（旧配置里存的 LONG_AXIS / SHORT_AXIS 也认）
+        rotation_mode = settings.get("rotation_merge_mode", "SAME_AS_MAIN")
+        rotation_mode = {"LONG_AXIS": "HORIZONTAL", "SHORT_AXIS": "VERTICAL"}.get(rotation_mode, rotation_mode)
+        for i in range(self.rotation_merge_mode.count()):
+            if self.rotation_merge_mode.itemData(i) == rotation_mode:
+                self.rotation_merge_mode.setCurrentIndex(i)
+                break
+
+        # 加载旋转框判定角度
+        self.rotation_tilt_tol.setValue(int(settings.get("rotation_tilt_tol_deg", 2)))
         
         # 加载标签方向设置
         self.ltr_labels_edit.setText(settings.get("ltr_labels", ""))
@@ -736,13 +798,16 @@ class MergeDialog(QtWidgets.QDialog):
         
         # 加载高级选项
         self.allow_negative_gap.setChecked(settings.get("allow_negative_gap", True))
+        self.allow_cross_box.setChecked(settings.get("allow_cross_box", False))
         
         # 加载输出类型
         output_type = settings.get("output_shape_type", "rectangle")
-        if output_type == "rectangle":
-            self.radio_output_rectangle.setChecked(True)
-        else:
+        if output_type == "polygon":
+            self.radio_output_polygon.setChecked(True)
+        elif output_type == "rotation":
             self.radio_output_rotation.setChecked(True)
+        else:
+            self.radio_output_rectangle.setChecked(True)
 
     def showEvent(self, event):
         """窗口显示时恢复上次位置并更新范围（仅运行期间有效）"""

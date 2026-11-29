@@ -680,6 +680,84 @@ class Canvas(
         pts = approx.reshape(-1, 2)
         return [(int(x), int(y)) for x, y in pts]
 
+    @staticmethod
+    def _bridge_mask_components(mask, thickness=2, max_rounds=32):
+        """把 mask 里互不相连的几块连起来，直到只剩一块。
+
+        thickness 应该给画笔直径：等于用画笔在块之间涂一笔，
+        和融合模式的观感一致。给 1~2 像素会连出一条毛糙的细缝。
+        """
+        for _ in range(max_rounds):
+            contours, _ = cv2.findContours(
+                mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE
+            )
+            contours = [c for c in contours if cv2.contourArea(c) >= 1]
+            if len(contours) <= 1:
+                return mask
+            best = None
+            for i in range(len(contours)):
+                a = contours[i].reshape(-1, 2).astype(np.float64)
+                for j in range(i + 1, len(contours)):
+                    b = contours[j].reshape(-1, 2).astype(np.float64)
+                    diff = a[:, None, :] - b[None, :, :]
+                    dist2 = (diff ** 2).sum(axis=2)
+                    pos = np.unravel_index(np.argmin(dist2), dist2.shape)
+                    dist = float(dist2[pos])
+                    if best is None or dist < best[0]:
+                        best = (
+                            dist,
+                            tuple(np.round(a[pos[0]]).astype(int)),
+                            tuple(np.round(b[pos[1]]).astype(int)),
+                        )
+            if best is None:
+                return mask
+            cv2.line(mask, best[1], best[2], 255, thickness)
+        return mask
+
+    def merge_polygon_points(self, points_list, epsilon_px=None):
+        """合并多个多边形，流程与画笔融合模式完全一致：
+        原始点栅格化 → 像素并集 → 椭圆核闭运算连通 → 提轮廓，原样保留轮廓点。
+
+        不画直线桥接、不做 RDP 简化：坑坑洼洼的颗粒边缘一点不改。
+        连不上的块用逐步放大的椭圆核继续闭运算（圆滑连通，不产生直线）。
+
+        返回合并后的点列表（图像坐标）；无有效输入时返回空列表。
+        """
+        if not points_list or self.pixmap is None:
+            return []
+
+        valid = [pts for pts in points_list if len(pts) >= 3]
+        if not valid:
+            return []
+        if len(valid) == 1:
+            return [(float(x), float(y)) for x, y in valid[0]]
+
+        h = int(self.pixmap.height())
+        w = int(self.pixmap.width())
+        mask = np.zeros((h, w), dtype=np.uint8)
+        for pts in valid:
+            mask = np.maximum(mask, self._polygon_to_mask(pts, (h, w)))
+
+        # 与融合模式同一套：椭圆核闭运算连通块。
+        # 只用画笔半径的核，边缘颗粒不会被磨平；连不上的远距离块逐步放大核，
+        # 始终用椭圆核，不画直线，避免出现直角/直线段。
+        kr = max(1, int(round(self.brush_radius)))
+        for mult in range(1, 9):
+            ksize = kr * 2 * mult + 1
+            kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (ksize, ksize))
+            mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel)
+            if cv2.connectedComponents(mask)[0] <= 2:
+                break
+
+        polylines = self._mask_to_polylines(mask)
+        if not polylines:
+            return []
+        best = max(
+            polylines, key=lambda p: cv2.contourArea(np.array(p, dtype=np.int32))
+        )
+        # 不做 RDP 简化，原样保留栅格化后的每一个拐点，坑坑洼洼不丢
+        return [(float(x), float(y)) for x, y in best]
+
     def _ensure_brush_mask(self, shape):
         """Ensure shape owns an editable mask buffer."""
         if shape is None or self.pixmap is None:

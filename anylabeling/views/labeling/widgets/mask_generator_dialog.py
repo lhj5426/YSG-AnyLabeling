@@ -1496,22 +1496,35 @@ class MaskGeneratorDialog(QtWidgets.QDialog):
             if crop_mask is None or crop_mask.size == 0 or not np.any(crop_mask):
                 continue
 
-            # 裁剪 mask 到原标注框内并内缩 1px，防止相邻区域误触
+            # 裁剪 mask 到标注框自身范围，防止相邻框串成一片
             inner_margin = 1
-            bx1 = int(x1 - ex1 + inner_margin)
-            by1 = int(y1 - ey1 + inner_margin)
-            bx2 = int(x2 - ex1 - inner_margin)
-            by2 = int(y2 - ey1 - inner_margin)
-            # 确保坐标在 crop 范围内
-            bx1 = max(0, min(bx1, crop_mask.shape[1]))
-            by1 = max(0, min(by1, crop_mask.shape[0]))
-            bx2 = max(0, min(bx2, crop_mask.shape[1]))
-            by2 = max(0, min(by2, crop_mask.shape[0]))
-            if bx2 <= bx1 or by2 <= by1:
-                continue
-            clip = np.zeros_like(crop_mask)
-            clip[by1:by2, bx1:bx2] = crop_mask[by1:by2, bx1:bx2]
-            crop_mask = clip
+            is_rot = shape_data.get('shape_type') == 'rotation' and len(points) >= 3
+            if is_rot:
+                # 倾斜框：用自身四角画多边形裁剪，只保留框内掩膜。
+                # 之前用外接矩形裁剪，相邻倾斜框的外接矩形大面积重叠，
+                # 会把同一个字的掩膜同时算进多个框，连成一片。
+                quad = np.array(points, dtype=np.float64)
+                quad[:, 0] -= ex1
+                quad[:, 1] -= ey1
+                quad_mask = np.zeros_like(crop_mask)
+                cv2.fillPoly(quad_mask, [np.round(quad).astype(np.int32)], 255)
+                crop_mask = cv2.bitwise_and(crop_mask, quad_mask)
+                bx1, by1, bx2, by2 = 0, 0, crop_mask.shape[1], crop_mask.shape[0]
+            else:
+                bx1 = int(x1 - ex1 + inner_margin)
+                by1 = int(y1 - ey1 + inner_margin)
+                bx2 = int(x2 - ex1 - inner_margin)
+                by2 = int(y2 - ey1 - inner_margin)
+                # 确保坐标在 crop 范围内
+                bx1 = max(0, min(bx1, crop_mask.shape[1]))
+                by1 = max(0, min(by1, crop_mask.shape[0]))
+                bx2 = max(0, min(bx2, crop_mask.shape[1]))
+                by2 = max(0, min(by2, crop_mask.shape[0]))
+                if bx2 <= bx1 or by2 <= by1:
+                    continue
+                clip = np.zeros_like(crop_mask)
+                clip[by1:by2, bx1:bx2] = crop_mask[by1:by2, bx1:bx2]
+                crop_mask = clip
             if not np.any(crop_mask):
                 continue
 
@@ -1533,11 +1546,18 @@ class MaskGeneratorDialog(QtWidgets.QDialog):
                 kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (ksize, ksize))
                 crop_mask = cv2.erode(crop_mask, kernel, iterations=1)
 
-            # 只贴回原标注框内缩区域
-            img_y1 = y1 + inner_margin
-            img_x1 = x1 + inner_margin
-            img_y2 = y2 - inner_margin
-            img_x2 = x2 - inner_margin
+            # 膨胀后掩膜会溢出框外，倾斜框再裁一次，避免相邻框重新连上
+            if is_rot:
+                crop_mask = cv2.bitwise_and(crop_mask, quad_mask)
+
+            # 只贴回原标注框区域（倾斜框用整个 crop 范围，坐标才对得上）
+            if is_rot:
+                img_y1, img_x1, img_y2, img_x2 = ey1, ex1, ey2, ex2
+            else:
+                img_y1 = y1 + inner_margin
+                img_x1 = x1 + inner_margin
+                img_y2 = y2 - inner_margin
+                img_x2 = x2 - inner_margin
             box_region = mask_full[img_y1:img_y2, img_x1:img_x2]
             box_mask = crop_mask[by1:by2, bx1:bx2]
             bh = min(box_mask.shape[0], box_region.shape[0])

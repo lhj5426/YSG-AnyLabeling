@@ -1,4 +1,3 @@
-import math
 import os
 
 from PyQt5 import QtCore, QtGui, QtWidgets
@@ -18,6 +17,19 @@ GROUP_COLORS = [
     QtGui.QColor(0x00, 0xa8, 0xff),
 ]
 SINGLETON_COLOR = QtGui.QColor(0x8a, 0x8a, 0x8a)
+
+
+class PreviewGraphicsView(QtWidgets.QGraphicsView):
+    """Ctrl+滚轮以鼠标位置为中心缩放，滚轮本身仍用于滚动。"""
+
+    def wheelEvent(self, event):
+        if event.modifiers() & QtCore.Qt.ControlModifier:
+            factor = 1.1 if event.angleDelta().y() > 0 else 0.9
+            self.setTransformationAnchor(QtWidgets.QGraphicsView.AnchorUnderMouse)
+            self.scale(factor, factor)
+            event.accept()
+        else:
+            super().wheelEvent(event)
 
 
 def load_qimage(path):
@@ -65,30 +77,12 @@ def merged_rect_polygon(group):
 
 
 def merged_rotation_polygon(group):
-    """合并成旋转矩形：方向与 perform_merge 保持一致。
-    组内方向相同时沿用原始 direction，否则用最小面积外接矩形（MABR）角度。"""
-    all_points = [p for s in group for p in (s.get("points") or [])]
-    if not all_points:
+    """合并成旋转矩形：直接复用 merger 里的合并算法，保证预览和实际结果一致。
+    组内主轴一致时沿自身坐标系合并，方向不一致时用最小面积外接矩形。"""
+    points, _direction = merger.build_merged_rotation_points(group)
+    if not points:
         return merged_rect_polygon(group)
-    cx, cy, width, height, mab_angle = merger.get_mabr_from_points(all_points)
-
-    first_direction = group[0].get("direction")
-    all_same_direction = all(s.get("direction") == first_direction for s in group)
-    final_angle = mab_angle
-    if all_same_direction:
-        final_angle = first_direction if first_direction is not None else 0
-
-    cos_a = math.cos(final_angle)
-    sin_a = math.sin(final_angle)
-    half_w = width / 2
-    half_h = height / 2
-    corners = [(-half_w, -half_h), (half_w, -half_h), (half_w, half_h), (-half_w, half_h)]
-    pts = []
-    for dx, dy in corners:
-        x = dx * cos_a - dy * sin_a + cx
-        y = dx * sin_a + dy * cos_a + cy
-        pts.append(QtCore.QPointF(x, y))
-    return QtGui.QPolygonF(pts)
+    return QtGui.QPolygonF([QtCore.QPointF(p[0], p[1]) for p in points])
 
 
 class PreviewItem(QtWidgets.QGraphicsPixmapItem):
@@ -203,15 +197,13 @@ class MergePreviewDialog(QtWidgets.QDialog):
         # 画布
         self.scene = QtWidgets.QGraphicsScene()
         self.scene.setBackgroundBrush(QtGui.QBrush(QtGui.QColor("#1e1e1e")))
-        self.view = QtWidgets.QGraphicsView(self.scene)
+        self.view = PreviewGraphicsView(self.scene)
         self.view.setRenderHint(QtGui.QPainter.SmoothPixmapTransform)
         self.view.setDragMode(QtWidgets.QGraphicsView.ScrollHandDrag)
-        self.view.setTransformationAnchor(QtWidgets.QGraphicsView.AnchorUnderMouse)
+        self.view.setTransformationAnchor(QtWidgets.QGraphicsView.NoAnchor)
         self.view.setResizeAnchor(QtWidgets.QGraphicsView.AnchorViewCenter)
         self.view.setFrameShape(QtWidgets.QFrame.NoFrame)
         layout.addWidget(self.view, 1)
-
-        self.view.installEventFilter(self)
 
         self.preview_item = PreviewItem()
         self.scene.addItem(self.preview_item)
@@ -219,7 +211,7 @@ class MergePreviewDialog(QtWidgets.QDialog):
         # 实时刷新（参数变化后去抖刷新）
         self._refresh_timer = QtCore.QTimer(self)
         self._refresh_timer.setSingleShot(True)
-        self._refresh_timer.setInterval(150)
+        self._refresh_timer.setInterval(400)
         self._refresh_timer.timeout.connect(self.refresh)
 
         self._connect_live_refresh()
@@ -228,25 +220,51 @@ class MergePreviewDialog(QtWidgets.QDialog):
     # ---- 实时刷新绑定 ----
     def _connect_live_refresh(self):
         md = self.merge_dialog
-        widgets = [
-            (md.max_vertical_gap, "valueChanged"),
-            (md.min_width_overlap_ratio, "valueChanged"),
-            (md.max_horizontal_gap, "valueChanged"),
-            (md.min_height_overlap_ratio, "valueChanged"),
-            (md.color_tolerance, "valueChanged"),
-            (md.merge_mode, "currentIndexChanged"),
-            (md.label_merge_strategy, "currentIndexChanged"),
-            (md.merge_by_color, "toggled"),
-            (md.require_same_label, "toggled"),
-            (md.use_specific_groups, "toggled"),
-            (md.enable_exclude_labels, "toggled"),
-            (md.radio_output_rectangle, "toggled"),
-            (md.radio_output_rotation, "toggled"),
+        bindings = [
+            ("max_vertical_gap", "valueChanged"),
+            ("min_width_overlap_ratio", "valueChanged"),
+            ("max_horizontal_gap", "valueChanged"),
+            ("min_height_overlap_ratio", "valueChanged"),
+            ("color_tolerance", "valueChanged"),
+            ("merge_mode", "currentIndexChanged"),
+            ("rotation_merge_mode", "currentIndexChanged"),
+            ("rotation_tilt_tol", "valueChanged"),
+            ("label_merge_strategy", "currentIndexChanged"),
+            ("merge_by_color", "toggled"),
+            ("require_same_label", "toggled"),
+            ("use_specific_groups", "toggled"),
+            ("enable_exclude_labels", "toggled"),
+            ("allow_cross_box", "toggled"),
+            ("radio_output_rectangle", "toggled"),
+            ("radio_output_rotation", "toggled"),
+            ("radio_output_polygon", "toggled"),
+            ("exclude_labels", "editingFinished"),
+            ("ltr_labels_edit", "editingFinished"),
+            ("rtl_labels_edit", "editingFinished"),
+            ("ttb_labels_edit", "editingFinished"),
         ]
-        for w, sig in widgets:
-            getattr(w, sig).connect(self._schedule_refresh)
-        if hasattr(md, "exclude_labels"):
-            md.exclude_labels.editingFinished.connect(self._schedule_refresh)
+        for name, sig in bindings:
+            w = getattr(md, name, None)
+            if w is None:
+                continue
+            try:
+                getattr(w, sig).connect(self._schedule_refresh)
+            except Exception:
+                pass
+        self._bind_group_rows()
+
+    def _bind_group_rows(self):
+        """组行是动态加的，新加的勾选框/输入框也接上实时刷新。"""
+        md = self.merge_dialog
+        for checkbox, line_edit, _widget in getattr(md, "group_rows", []):
+            for w, sig in ((checkbox, "toggled"), (line_edit, "editingFinished")):
+                if getattr(w, "_merge_preview_bound", False):
+                    continue
+                try:
+                    getattr(w, sig).connect(self._schedule_refresh)
+                    w._merge_preview_bound = True
+                except Exception:
+                    pass
 
     def _connect_page_change(self):
         fw = getattr(self.labeling_widget, "file_list_widget", None)
@@ -272,6 +290,7 @@ class MergePreviewDialog(QtWidgets.QDialog):
         return getattr(self.labeling_widget, "filename", None)
 
     def refresh(self):
+        self._bind_group_rows()
         image_path = self._current_image_path()
         if not image_path or not os.path.exists(image_path):
             self.status_label.setText("当前没有可预览的图片")
@@ -295,7 +314,9 @@ class MergePreviewDialog(QtWidgets.QDialog):
 
         self.preview_item.setPixmap(QtGui.QPixmap.fromImage(image))
 
-        merged_boxes, overlap_labels = self._compute_overlays(shapes)
+        merged_boxes, overlap_labels = self._compute_overlays(
+            shapes, image.width(), image.height()
+        )
 
         self.preview_item.set_preview_data(merged_boxes, overlap_labels)
         self.scene.setSceneRect(self.preview_item.boundingRect())
@@ -326,9 +347,16 @@ class MergePreviewDialog(QtWidgets.QDialog):
         self.setWindowFlags(flags)
         self.show()
 
-    def _compute_overlays(self, shapes):
-        """根据当前设置计算合并结果，返回合并后的矩形框列表。"""
+    def _compute_overlays(self, shapes, image_width=0, image_height=0):
+        """根据当前设置计算合并结果，返回绘制项列表。"""
         config = self.merge_dialog.get_config()
+        output_shape_type = config.get("OUTPUT_SHAPE_TYPE", "rectangle")
+
+        if output_shape_type == "polygon":
+            return self._compute_mask_overlays(
+                shapes, config, image_width, image_height
+            )
+
         groups, edges = merger.analyze_merge(shapes, config)
 
         merged_boxes = []
@@ -346,7 +374,6 @@ class MergePreviewDialog(QtWidgets.QDialog):
                     group_color[id(s)] = SINGLETON_COLOR
 
         # 按组绘制合并后的框：单框按原始形状画（保留旋转），合并组按输出类型画
-        output_shape_type = config.get("OUTPUT_SHAPE_TYPE", "rectangle")
         for group in groups:
             is_merged = len(group) > 1
             color = group_color.get(id(group[0]), SINGLETON_COLOR)
@@ -360,8 +387,51 @@ class MergePreviewDialog(QtWidgets.QDialog):
             text = f"×{len(group)}" if is_merged else ""
             merged_boxes.append((poly, color, is_merged, text))
 
-        # 重叠比例标注（每处合并标一个）
-        overlap_labels = []
+        return merged_boxes, self._make_edge_labels(edges)
+
+    def _compute_mask_overlays(self, shapes, config, image_width, image_height):
+        """合并多边形预览：走与实际写入完全相同的间距判定和连通结果。"""
+        groups, _, fused, boxes, masks, edges = merger.plan_mask_merge(
+            shapes, config, image_height, image_width
+        )
+
+        group_colors = {}
+        color_idx = 0
+        for gi, group in enumerate(groups):
+            if len(group) > 1:
+                color = GROUP_COLORS[color_idx % len(GROUP_COLORS)]
+                color_idx += 1
+            else:
+                color = SINGLETON_COLOR
+            group_colors[gi] = color
+
+        merged_boxes = []
+        used = set()
+        for item in fused:
+            members = item["members"]
+            used.update(members)
+            poly = QtGui.QPolygonF([
+                QtCore.QPointF(x, y) for x, y in item["points"]
+            ])
+            merged_boxes.append((
+                poly,
+                group_colors.get(item["group"], SINGLETON_COLOR),
+                True,
+                f"×{len(members)}",
+            ))
+
+        # 不在间距内的 mask 原样显示
+        for mi, mask in enumerate(masks):
+            if mi in used:
+                continue
+            merged_boxes.append((shape_polygon(mask), SINGLETON_COLOR, False, ""))
+
+        return merged_boxes, self._make_edge_labels(edges)
+
+    @staticmethod
+    def _make_edge_labels(edges):
+        """重叠比例标注（每处合并标一个）"""
+        labels = []
         for box_a, box_b, direction, gap, overlap in edges:
             if direction == "上下":
                 ox1 = max(box_a[0], box_b[0])
@@ -379,18 +449,8 @@ class MergePreviewDialog(QtWidgets.QDialog):
                 right_box = box_b if left_box is box_a else box_a
                 cx = (left_box[2] + right_box[0]) / 2
                 text = f"垂直重叠 {overlap:.0f}%"
-            overlap_labels.append((cx, cy, text))
-
-        return merged_boxes, overlap_labels
-
-    def eventFilter(self, obj, event):
-        # Ctrl+滚轮缩放
-        if obj == self.view and event.type() == QtCore.QEvent.Wheel:
-            if event.modifiers() & QtCore.Qt.ControlModifier:
-                factor = 1.2 if event.angleDelta().y() > 0 else 1 / 1.2
-                self.view.scale(factor, factor)
-                return True
-        return super().eventFilter(obj, event)
+            labels.append((cx, cy, text))
+        return labels
 
     def closeEvent(self, event):
         self._refresh_timer.stop()
