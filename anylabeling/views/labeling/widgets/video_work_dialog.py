@@ -8006,6 +8006,7 @@ class ShijianZhou(QtWidgets.QWidget):
     hebing_xuan_gui = pyqtSignal(object)    # 选中块右键「合并到一条轨道（选中块）」
     hebing_zheng_gui = pyqtSignal(object)   # 选中块右键「合并到一条轨道（块所在整轨）」
     jianbian_zi = pyqtSignal(object)        # 选中块右键「设置渐变发光」-> 外面弹设置框
+    cun_zimu_gui = pyqtSignal(object)       # 右键「保存字幕」子菜单 -> [轨号]（None = 全部轨道）
     qingkong_wenben = pyqtSignal(object)    # 选中块右键「清空文本」-> 外面把这几块的文字清空
     xinjian_xuanzhong_gai = pyqtSignal(bool)  # 空白处右键切「创建字幕块后选中字幕块」-> 外面存 ini
     j_qu_gai = pyqtSignal(int)              # 按住 J 拖动 -> 范围这头跟到鼠标那一毫秒
@@ -8648,6 +8649,18 @@ class ShijianZhou(QtWidgets.QWidget):
         self.update()
         self._xuan_le_shuo()
         return True
+
+    def _xuan_zheng_gui(self, g):
+        """选中第 g 轨上的全部字幕块（右键「选中轨道」子菜单）
+
+        只换选中，不动播放头、也不滚视图 —— 时间轴和字幕列表停在原处，
+        整轨的字幕块直接变选中状态。
+        """
+        hang = self._zimu_hang()
+        mu = [i for i, h in enumerate(hang) if int(h) == int(g)]
+        if not mu:
+            return False
+        return self._xuan_zimu_mu(mu)
 
     def gundong_dao_hang(self, hang):
         """竖向把第 hang 行滚进"看得见的那几行"里（已经在视野里就不动）
@@ -11413,6 +11426,35 @@ class ShijianZhou(QtWidgets.QWidget):
             a_xian_gui.setEnabled(bool(self._yin_hang))
             cai.addSeparator()
 
+        # 选中轨道 / 保存字幕：两个子菜单都按轨道列（两套右键菜单里都有，
+        # 所以放在 if/else 外面）。选中轨道 = 直接把那条轨上的块全选上，
+        # 跟下面「保存字幕」一个排法（第几轨 + 几条），一眼看得出选哪条。
+        xuan_gui = []       # [(子菜单项, 轨号)]
+        cun_gui = []        # [(子菜单项, [轨号] 或 None)]，None = 全部轨道
+        if self._zimu:
+            tao = self.zimu_hang_quan()
+            gui_shu = {}
+            for i in range(min(len(tao), len(self._zimu))):
+                g = int(tao[i])
+                gui_shu[g] = gui_shu.get(g, 0) + 1
+            hao_men = sorted(gui_shu)
+            cai_xuan_gui = cai.addMenu("选中轨道")
+            for g in hao_men:
+                a = cai_xuan_gui.addAction(f"第 {g + 1} 轨（{gui_shu[g]} 条）")
+                xuan_gui.append((a, g))
+            cai.addSeparator()
+            cai_cun = cai.addMenu("保存字幕")
+            for g in hao_men:
+                a = cai_cun.addAction(f"第 {g + 1} 轨（{gui_shu[g]} 条）")
+                cun_gui.append((a, [g]))
+            if len(hao_men) > 1:
+                cai_cun.addSeparator()
+                a = cai_cun.addAction(
+                    f"全部轨道（{sum(gui_shu.values())} 条）"
+                )
+                cun_gui.append((a, None))
+            cai.addSeparator()
+
         # 切片两项：跟时间轴上有没有块无关都能进设置；没块时不给切
         a_qie = cai.addAction("以时间轴切片")
         a_qie.setEnabled(bool(self._zimu))
@@ -11426,6 +11468,14 @@ class ShijianZhou(QtWidgets.QWidget):
         dian_xuan = cai.exec_(quanju)
         if dian_xuan is None:
             return
+        for a, g in xuan_gui:
+            if dian_xuan is a:
+                self._xuan_zheng_gui(g)
+                return
+        for a, gui in cun_gui:
+            if dian_xuan is a:
+                self.cun_zimu_gui.emit(gui)
+                return
         if dian_xuan is a_shang:
             self._yi_zimu_hang(-1)
         elif dian_xuan is a_xia:
@@ -16313,6 +16363,8 @@ class VideoWorkDialog(QtWidgets.QDialog):
             lambda x: self._shoudao_hebing_dao_gui(x, zheng_gui=True)
         )
         self.shijianzhou.jianbian_zi.connect(self._shoudao_jianbian_zi)
+        # 右键「保存字幕」子菜单：只存子菜单挑的那条轨（或全部轨道）
+        self.shijianzhou.cun_zimu_gui.connect(self._cun_zimu_gui)
         self.shijianzhou.qingkong_wenben.connect(self._qing_kong_wenben)
         self.shijianzhou.fangxiang_jian.connect(self._fangxiangjian_tiaobu)
         self.shijianzhou.j_qu_gai.connect(self._j_qu_gai_ms)
@@ -16394,10 +16446,43 @@ class VideoWorkDialog(QtWidgets.QDialog):
             bu.append(osp.basename(self.zimu_wenjian))
         self.setWindowTitle(" - ".join(bu))
 
-    def dakai(self, lujing):
+    def dakai(self, lujing, bao_liu_zimu=False):
+        """换片子
+
+        bao_liu_zimu：换片时把窗口里已经有的字幕留着（"只开了字幕"的窗口
+        再把视频挂上来就走这条 —— 字幕是专门配好才拖视频进来的，清掉等于
+        白干）。原来就开着片子时不算"加视频"，照老规矩清空。
+        """
         if not lujing or not osp.isfile(lujing):
             QtWidgets.QMessageBox.warning(self, "提示", "视频文件不存在")
             return False
+
+        # 换片前把这份字幕整个记住：数据 / 轨位 / 每行样式说话人 / ASS 结构 /
+        # 打开的是哪个文件 —— 清空那段过去以后原样挂回来
+        jiu_zimu, jiu_gui, jiu_fu = [], [], []
+        jiu_ass, jiu_zw, jiu_zg = None, "", ""
+        jiu_gai, jiu_shange = False, None
+        jiu_ms = 0
+        if bao_liu_zimu:
+            jiu_ms = int(self._bofang_ms)
+            jiu_zimu = [
+                (int(q), int(z), str(w))
+                for q, z, w in self.zimu_mianban.zimu_liebiao()
+            ]
+            if jiu_zimu:
+                jiu_gui = [
+                    int(self.shijianzhou.zimu_hang(i))
+                    for i in range(len(jiu_zimu))
+                ]
+                fu = self._zimu_fu_ji
+                if len(fu) != len(jiu_zimu):
+                    fu = self._zimu_fujia(jiu_zimu)
+                jiu_fu = [dict(x or {}) for x in fu]
+                jiu_ass = self._ass_yuan
+                jiu_zw = self.zimu_wenjian
+                jiu_zg = self.zimu_geshi
+                jiu_gai = self._zidong_gai_dong
+                jiu_shange = self._zidong_shange
 
         self._guanbi_video()
         self.lujing = lujing
@@ -16488,10 +16573,112 @@ class VideoWorkDialog(QtWidgets.QDialog):
         self._ass_yuan = None
         self._zidong_gai_dong = False
         self._zidong_shange = None
+        # 换片前那份字幕挂回来：数据 / 轨位 / 每行样式说话人 / 原文件全照旧。
+        # 时间轴比字幕短就往后撑到字幕结尾（不然超出去那截块看不见）。
+        if jiu_zimu:
+            jie = max(int(z) for _q, z, _w in jiu_zimu)
+            if jie + 1000 > self.shichang_ms:
+                self.shichang_ms = jie + 1000
+                self.zong_zhen = max(
+                    1, int(round(self.shichang_ms / 1000.0 * self.fps))
+                )
+                self.jindu_tiao.shezhi_shichang(self.shichang_ms)
+                self.shijianzhou.shezhi_shichang(self.shichang_ms)
+            self.zimu_mianban.shezhi_zimu(jiu_zimu)
+            for i, ge in enumerate(jiu_fu):
+                self.zimu_mianban.shezhi_hang_fu(i, ge)
+            self.zimu_mianban.shezhi_shichang(self.shichang_ms)
+            self.zimu_mianban.shezhi_xuan_zhong(-1)
+            self.shijianzhou.shezhi_zimu(jiu_zimu)
+            self.shijianzhou.shezhi_hang(
+                [(i, h) for i, h in enumerate(jiu_gui)]
+            )
+            self.shijianzhou.shezhi_xuan_zhong(-1)
+            self._shezhi_bianji_zimu(jiu_zimu, -1)
+            self._shuaxin_zimu_tiao()
+            self.zimu_wenjian = jiu_zw
+            self.zimu_geshi = jiu_zg
+            self._ass_yuan = jiu_ass
+            self._zidong_gai_dong = jiu_gai
+            self._zidong_shange = jiu_shange
+            self._geng_xin_biaoti()
+            # 播放头回到挂视频之前那个位置（无痛加载）：界面当场跟过去，
+            # 画面等片子载入完自己定位过去 —— 载入期间 mpv 不收 seek，
+            # MpvBofang 会把这次定位攒着（_dai_dingwei），载入完立刻发出去
+            if jiu_ms > 0:
+                self._tiaozheng_zhen(
+                    _ms_zhen(jiu_ms, self.fps), jingque=True
+                )
+            self.shezhi_mianban.zhuangtai_shezhi(
+                f"已加上视频 · 原字幕 {len(jiu_zimu)} 条保留"
+            )
         logger.info(
             f"视频工作台：已打开 {lujing}  "
             f"{self.zhen_kuan}x{self.zhen_gao} {self.fps:.3f}fps "
             f"{self.zong_zhen}帧"
+        )
+        return True
+
+    def dakai_zimu_kong(self, zimu_men):
+        """只开字幕、不开片子：时间轴按字幕铺开，画面区留黑
+
+        拖进来的全是字幕（没有视频）时走这条。没有片子就没有真实帧率，按
+        30 帧算（AEG 新建字幕文件也是 30）；时长取最后一条字幕的结尾再留
+        5 秒尾巴、最少 30 秒 —— 够看到整条时间轴，后面想加块也有地方。
+        播放那几个键由 _shuaxin_anniu 按 lujing 自动变灰（没片子按不动）。
+        """
+        men = [lu for lu in (zimu_men or []) if lu and osp.isfile(lu)]
+        if not men:
+            return False
+        # 先量一遍：所有字幕里最晚的那个结尾
+        jie_wei = 0
+        for lu in men:
+            try:
+                for _q, z, _w in _du_zimu_wenjian(lu):
+                    jie_wei = max(jie_wei, int(z))
+            except OSError as cuowu:
+                logger.warning(f"视频工作台：读不了字幕 {lu}（{cuowu}）")
+
+        self._guanbi_video()
+        self.lujing = ""
+        self.fps = 30.0
+        # 没片子也得给画面一个"虚拟尺寸"：画面里那层字幕是按这块矩形铺的，
+        # 宽高是 0 的话整层直接不画（_zimu_ceng 判 mubiao 太小时就返回），
+        # 视频区就只剩一片黑。拿 ASS 的默认基准当虚拟画面，字幕照常叠上去。
+        self.zhen_kuan, self.zhen_gao = (
+            int(HUA_ZIMU_JIZHUN[0]),
+            int(HUA_ZIMU_JIZHUN[1]),
+        )
+        self.huamian.shezhi_shipin_chicun(self.zhen_kuan, self.zhen_gao)
+        self.shichang_ms = max(30000, jie_wei + 5000)
+        self.zong_zhen = max(
+            1, int(round(self.shichang_ms / 1000.0 * self.fps))
+        )
+
+        self.jindu_tiao.shezhi_shichang(self.shichang_ms)
+        self.jindu_tiao.shezhi_bofangtou(0)
+        self.shijianzhou.shezhi_shichang(self.shichang_ms)
+        self.shijianzhou.shezhi_fps(self.fps)
+        self.bianji_mianban.shezhi_fps(self.fps)
+        self.shijianzhou.shezhi_bofangtou(0)
+        self.shijianzhou.qingkong_bofang()
+        self.shijianzhou.shezhi_bo_tishi("只开了字幕，没有视频 / 波形")
+        self.shijianzhou.shezhi_beishu(self._suofang_qishi(), 0)
+        self._shuaxin_shitu_tiao()
+        self.zhengzai_bofang = False
+        self._shuaxin_anniu()
+        self.huamian.qingkong()
+        self.huamian.qingkong_kuang()
+        self.huamian.shezhi_zimu([])
+        self._geng_xin_biaoti()
+
+        if not self._jiazai_zimu_lu(men[0]):
+            return False
+        # 多份一块拖进来：第几份就落第几轨，一份一行分得清
+        for k, lu in enumerate(men[1:], start=1):
+            self._zhuijia_zimu_lu(lu, gui=k)
+        logger.info(
+            f"视频工作台：只开字幕（无视频）{len(men)} 份，共 {self.shichang_ms}ms"
         )
         return True
 
@@ -16906,9 +17093,11 @@ class VideoWorkDialog(QtWidgets.QDialog):
         帧号更新会慢半拍，连按十下全从同一个旧帧号加 1，
         结果是原地不动。所以记住这一串走到哪儿了，下一下接着走。
         """
-        if self.duqu is None or self.fps <= 0:
+        if self.fps <= 0:
             return
-        if self.zhengzai_bofang:
+        # 没片子（只开了字幕）也照样按帧挪播放头：那条路上只有界面在走，
+        # 没有 mpv 要停，跳过暂停那一步就行
+        if self.zhengzai_bofang and self.duqu is not None:
             self._zanting()         # 一动就先停下，免得播放和微调抢播放头
         xian = time.perf_counter()
         if (
@@ -17074,7 +17263,8 @@ class VideoWorkDialog(QtWidgets.QDialog):
         暂停状态本来就不出声，所以这个参数收下不用。
         """
         if self.duqu is None:
-            return int(self._bofang_ms)
+            # 没片子（只开了字幕）：没有 mpv 可定位，界面自己走到那一帧
+            return self._gen_xin_weizhi(zhen_hao)
         # 手动挪过位置了，"停在块尾"这个状态就作废（eof 早就被这次 seek 清掉）
         self._ting_zai_kuaiwei = False
         zhen_hao = int(zhen_hao)
@@ -17115,8 +17305,10 @@ class VideoWorkDialog(QtWidgets.QDialog):
         self.jindu_tiao.shezhi_bofangtou(ms)
         self.shijian_dangqian.setText(_shijian_zhen_wenben(ms, zhen_hao))
         # hua=False：画面上那层字幕这次不换 —— 播放头/时间码立刻跟到鼠标位置，
-        # 那层等 mpv 真出帧时由 paintGL 换，两边就同一刻出来（见 _shuaxin_zimu_tiao）
-        self._shuaxin_zimu_tiao(hua=False)
+        # 那层等 mpv 真出帧时由 paintGL 换，两边就同一刻出来（见 _shuaxin_zimu_tiao）。
+        # 没片子（只开了字幕）时没有那个"真出帧"，就当场换，视频区才跟着播放头
+        # 显示字幕 —— 不然画面区永远停在打开那一刻那一行。
+        self._shuaxin_zimu_tiao(hua=self.duqu is None)
         return ms
 
     def _shoudao_tiaozheng(self, ms):
@@ -20488,7 +20680,7 @@ class VideoWorkDialog(QtWidgets.QDialog):
             )
         return chu
 
-    def _xin_kuai_tiao_hang(self, dai):
+    def _xin_kuai_tiao_hang(self, dai, qi_hang=None):
         """给新块挑轨：整批新块尽量摆在同一条轨上（第 2 轨起挑一条放得下的）
 
         放得下 = 这条轨上现有的块跟新块没有真正重叠。首尾相接不算重叠
@@ -20497,9 +20689,14 @@ class VideoWorkDialog(QtWidgets.QDialog):
         挑中的轨放整批；一批里自己撞车的（同时开口那种），撞的往下沉，
         剩下的还留在这一条。现有的轨都放不下整批（老块太密）就新开一条，
         摆在所有老块下面 —— 老块轨位不动，新块不跟老块叠在一行里。
+
+        qi_hang 给定了就从这条轨起挑（多份字幕一起拖进来时，第几份就落第
+        几轨，一份一行分得清清楚楚）；不给就照老规矩从第 2 轨起找。
         """
         zui_da = int(getattr(self.shijianzhou, "ZIMU_HANG_ZUIDA", 8) or 8)
-        qi_hang = 1 if any(h is not None for _j, h, _x in dai) else 0
+        if qi_hang is None:
+            qi_hang = 1 if any(h is not None for _j, h, _x in dai) else 0
+        qi_hang = max(0, min(int(qi_hang), zui_da - 1))
         zhan = {}                   # 第几轨 -> 已经被占的时段
         for jin, hang, _xin in dai:
             if hang is not None:
@@ -21306,9 +21503,10 @@ class VideoWorkDialog(QtWidgets.QDialog):
     def dropEvent(self, event):
         shipin, zimu = self._tuo_de_dongxi(event)
         if shipin:
-            # 拖视频进来 = 换片：字幕一并清空（dakai 里本来就要清）
+            # 拖视频进来 = 换片：本来没片子（只开着字幕）就只把视频挂上去，
+            # 字幕留着；已经有片子就照老规矩整份换掉
             event.acceptProposedAction()
-            self.dakai(shipin)
+            self.dakai(shipin, bao_liu_zimu=not self.lujing)
             return
         if zimu:
             event.acceptProposedAction()
@@ -21419,12 +21617,15 @@ class VideoWorkDialog(QtWidgets.QDialog):
         self._chexiao_qingkong(f"载入 {osp.basename(lu)}")
         return True
 
-    def _zhuijia_zimu_lu(self, lu):
+    def _zhuijia_zimu_lu(self, lu, gui=None):
         """已经开着字幕时又拖进来一份：并到后面，新块整批摆第 2 轨，整表按时间排
 
         样式不丢：新那份的样式表和每行的字段一起并进当前这份 ASS 结构里，
         写出去的时候照旧带样式 / 说话人 / 边距。老块的轨位不动，新块从第 2 轨
         起挑一条「放得下整批」的轨（放不下就新开一条，摆在老块底下）。
+
+        gui 给了就按这个轨号落（多份字幕一块拖进来时，第几份就落第几轨）：
+        那一轨放不下整批，才往下顺延。
         """
         if not lu or not osp.isfile(lu):
             return False
@@ -21469,7 +21670,7 @@ class VideoWorkDialog(QtWidgets.QDialog):
         dai.sort(key=lambda p: (p[0][0], p[0][1]))
 
         # 新块挑轨（跟字幕列表里粘贴 ASS 行一个摆法，见 _xin_kuai_tiao_hang）
-        bai = self._xin_kuai_tiao_hang(dai)
+        bai = self._xin_kuai_tiao_hang(dai, gui)
         xin_xu = [i for i, _hang in bai]
 
         he = [jin for jin, _h, _x in dai]
@@ -21482,7 +21683,6 @@ class VideoWorkDialog(QtWidgets.QDialog):
         self._shezhi_bianji_zimu(he, xuan)
         self._zimu_tiao_wen = None
         self._shuaxin_zimu_tiao()
-        self.shijianzhou.gundong_dao_zimu(xuan)
         self._zidong_gai_dong = True
         self._ji_chexiao(f"追加字幕 {osp.basename(lu)}", "zhuijia")
         hang_men = sorted({h + 1 for _i, h in bai})
@@ -21673,6 +21873,85 @@ class VideoWorkDialog(QtWidgets.QDialog):
         logger.info(f"视频工作台：字幕已保存 {lu}，{len(zimu)} 条")
         return True
 
+    def _cun_zimu_gui(self, gui_liebiao):
+        """右键「保存字幕」子菜单：把挑的那条轨单独存一份
+
+        gui_liebiao = [轨号]（0 起）；None = 全部轨道。
+        跟 Ctrl+S 分开走：这里只往新文件写，**不改** Ctrl+S 的目标文件，
+        也不动自动保存的比对基准 —— 不然存完一条轨再按 Ctrl+S，整份字幕
+        就会被写进这份只剩一轨的文件，别的轨全没了。
+        """
+        quan = self.zimu_mianban.zimu_liebiao()
+        if not quan:
+            self.shezhi_mianban.zhuangtai_shezhi("还没有字幕可保存")
+            return False
+        tao = self.shijianzhou.zimu_hang_quan()
+
+        def hang_zhi(i):
+            return int(tao[i]) if i < len(tao) else 0
+
+        if gui_liebiao is None:
+            xu_lie = list(range(len(quan)))
+            ming_wei = "全部轨道"
+        else:
+            yao = {int(g) for g in gui_liebiao}
+            xu_lie = [i for i in range(len(quan)) if hang_zhi(i) in yao]
+            ming_wei = "第 %s 轨" % "、".join(str(g + 1) for g in sorted(yao))
+        if not xu_lie:
+            self.shezhi_mianban.zhuangtai_shezhi(f"{ming_wei}上没有字幕")
+            return False
+
+        zimu = [quan[i] for i in xu_lie]
+        # 轨号压成 0 起连续：只存第 3 轨的话，打开就落在第 1 轨，上面不留空轨
+        gui_jiu = sorted({hang_zhi(i) for i in xu_lie})
+        gui_dui = {g: n for n, g in enumerate(gui_jiu)}
+        gui_xin = [gui_dui[hang_zhi(i)] for i in xu_lie]
+        # 字段（样式 / 说话人 / 层 / 边距 / 特效 / 注释）跟着各自那一条走
+        fu_quan = self._zimu_fujia(quan)
+        fu = [fu_quan[i] if i < len(fu_quan) else {} for i in xu_lie]
+
+        # 默认名：当前字幕名 + _第N轨；没打开过字幕就拿视频名
+        yuan_lu = self.zimu_wenjian or ""
+        if yuan_lu:
+            gen = osp.splitext(yuan_lu)[0]
+            kuo = osp.splitext(yuan_lu)[1] or ".ass"
+        else:
+            mo = osp.splitext(osp.basename(self.lujing or "字幕"))[0] or "字幕"
+            gen = osp.join(osp.dirname(self.lujing or ""), mo)
+            kuo = ".ass"
+        biao = f"{gen}_{ming_wei.replace(' ', '')}{kuo}"
+        ass_you = bool(self._ass_yuan)
+        guolv_men = (
+            "ASS 字幕 (*.ass);;SRT 字幕 (*.srt)"
+            if ass_you
+            else "SRT 字幕 (*.srt);;ASS 字幕 (*.ass)"
+        )
+        lu, guolv = QtWidgets.QFileDialog.getSaveFileName(
+            self, f"保存字幕 · {ming_wei}", biao, guolv_men
+        )
+        if not lu:
+            return False
+        if not osp.splitext(lu)[1]:
+            lu += ".ass" if "ASS" in (guolv or "") else ".srt"
+        self._zidong_beifen(lu)     # 覆盖前先把目标文件原来那份抄进「自动备份」
+        try:
+            _xie_zimu_dao_wenjian(lu, zimu, self._ass_yuan, fu, None, gui_xin)
+        except OSError as cuowu:
+            QtWidgets.QMessageBox.critical(
+                self, "错误", f"写不了这个文件：\n{cuowu}"
+            )
+            return False
+        self.shezhi_mianban.zhuangtai_shezhi(
+            f"{ming_wei}已保存 · {osp.basename(lu)}（{len(zimu)} 条）"
+        )
+        self._tishi_fudong(
+            f"{ming_wei}字幕保存成功 · " + time.strftime("%Y-%m-%d %H:%M:%S")
+        )
+        logger.info(
+            f"视频工作台：按轨道保存字幕 {ming_wei} -> {lu}，{len(zimu)} 条"
+        )
+        return True
+
     def _tingzhi_yunsuan(self):
         """面板点了「停止」"""
         if self.yunsuan is None and self.chuliqi is None:
@@ -21769,7 +22048,8 @@ class VideoWorkDialog(QtWidgets.QDialog):
             self, "打开视频文件", "", SHIPIN_FILTER
         )
         if lujing:
-            self.dakai(lujing)
+            # 只开着字幕（没片子）时打开视频 = 把片子挂上去，字幕留着
+            self.dakai(lujing, bao_liu_zimu=not self.lujing)
 
     def _shuaxin_anniu(self):
         you = bool(self.lujing)
@@ -22739,10 +23019,24 @@ class VideoWorkDialog(QtWidgets.QDialog):
         super().keyPressEvent(event)
 
 
+def _zimu_men(zi):
+    """字幕路径统一成列表：一个是字符串 / 一串都给，去掉空的和不存在的，保序"""
+    if not zi:
+        return []
+    men = [zi] if isinstance(zi, str) else list(zi)
+    chu = []
+    for lu in men:
+        if lu and osp.isfile(lu) and lu not in chu:
+            chu.append(lu)
+    return chu
+
+
 def dakai_video_gongzuotai(parent=None, video_lujing=None, zimu_lujing=None):
     """入口：没给路径就弹框选；打开视频工作台窗口并返回它
 
-    zimu_lujing 给了就顺手把这份字幕载进来（主界面同时拖视频 + 字幕时走这条）。
+    zimu_lujing 给了就顺手把字幕载进来（主界面同时拖视频 + 字幕时走这条）。
+    可以是一份，也可以是一串：第一份照常载入，其余按顺序往下追加，
+    第几份就落第几轨（一份一行）。
     """
     if not video_lujing or not osp.isfile(video_lujing):
         video_lujing, _ = QtWidgets.QFileDialog.getOpenFileName(
@@ -22759,9 +23053,41 @@ def dakai_video_gongzuotai(parent=None, video_lujing=None, zimu_lujing=None):
     if not chuang.dakai(video_lujing):
         chuang.close()
         return None
-    if zimu_lujing and osp.isfile(zimu_lujing):
-        chuang._jiazai_zimu_lu(zimu_lujing)
+    men = _zimu_men(zimu_lujing)
+    if men:
+        chuang._jiazai_zimu_lu(men[0])
+        for k, lu in enumerate(men[1:], start=1):
+            chuang._zhuijia_zimu_lu(lu, gui=k)
     # 记进"最近打开的视频"，下次直接从菜单点开，不用再翻目录
     if parent is not None and hasattr(parent, "add_recent_video"):
         parent.add_recent_video(video_lujing)
+    return chuang
+
+
+def dakai_zimu_gongzuotai(parent=None, zimu_lujing=None):
+    """入口：只开字幕、不开片子（主界面「打开字幕」/ 只拖字幕进来时走这条）
+
+    给了路径就直接开，没给就弹框选（能多选，选几份就开几份，一份一轨）。
+    """
+    men = _zimu_men(zimu_lujing)
+    if not men:
+        men, _guolv = QtWidgets.QFileDialog.getOpenFileNames(
+            parent,
+            "打开字幕",
+            "",
+            "字幕文件 (*.srt *.ass *.ssa);;SRT 字幕 (*.srt);;"
+            "ASS 字幕 (*.ass);;所有文件 (*)",
+        )
+        men = _zimu_men(men)
+        if not men:
+            return None
+
+    chuang = VideoWorkDialog(parent)
+    chuang.setAttribute(Qt.WA_DeleteOnClose, True)
+    chuang.show()
+    chuang.raise_()
+    chuang.activateWindow()
+    if not chuang.dakai_zimu_kong(men):
+        chuang.close()
+        return None
     return chuang

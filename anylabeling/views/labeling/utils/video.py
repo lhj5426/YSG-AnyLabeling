@@ -2756,6 +2756,7 @@ def open_video_file(self, video_path=None, zimu_lujing=None):
     """打开视频 -> 视频工作台窗口（画面逐帧 / 时间轴 / 参数区）
 
     zimu_lujing 给了就顺手把这份字幕也载进来（同时拖视频 + 字幕时用）。
+    也可以是一串字幕：第一份照常载入，其余按顺序往下追加，第几份落第几轨。
     """
     if not self.may_continue():
         return
@@ -2765,3 +2766,19 @@ def open_video_file(self, video_path=None, zimu_lujing=None):
     )
 
     dakai_video_gongzuotai(self, video_path, zimu_lujing)
+
+
+def open_zimu_file(self, zimu_lujing=None):
+    """只打开字幕 -> 视频工作台窗口（没有视频，画面区留黑，只管字幕）
+
+    「文件 - 打开字幕」菜单和"只拖了字幕进来"都走这条。不给路径就弹框选，
+    能多选：选几份就开几份，一份一轨。
+    """
+    if not self.may_continue():
+        return
+
+    from anylabeling.views.labeling.widgets.video_work_dialog import (
+        dakai_zimu_gongzuotai,
+    )
+
+    dakai_zimu_gongzuotai(self, zimu_lujing)

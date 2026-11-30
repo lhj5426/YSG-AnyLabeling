@@ -88,4 +88,4 @@ from .upload import (
     upload_manga_translator_folder_annotation,
     export_manga_translator_folder_annotation,
 )
-from .video import open_video_file
+from .video import open_video_file, open_zimu_file

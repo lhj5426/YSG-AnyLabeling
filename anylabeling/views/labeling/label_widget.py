@@ -1600,6 +1600,13 @@ class LabelingWidget(QtWidgets.QWidget):
             "video",
             self.tr("Open video file"),
         )
+        openzimu = action(
+            self.tr("打开字幕"),
+            lambda: utils.open_zimu_file(self),
+            None,
+            "docs",
+            self.tr("Open subtitle file (no video)"),
+        )
         opendir = action(
             self.tr("&Open Dir"),
             self.open_folder_dialog,
@@ -3684,6 +3691,7 @@ class LabelingWidget(QtWidgets.QWidget):
                 load_subfolders_action,
                 auto_import_labels_action,
                 openvideo,
+                openzimu,
                 self.menus.recent_videos,
                 self.menus.recent_files,
                 save,
@@ -17953,10 +17961,17 @@ class LabelingWidget(QtWidgets.QWidget):
             extensions.append(".webp")
         
         video_extensions = ('.asf', '.avi', '.m4v', '.mkv', '.mov', '.mp4', '.mpeg', '.mpg', '.ts', '.wmv')
+        zimu_extensions = ('.srt', '.ass', '.ssa')
         if event.mimeData().hasUrls():
             items = [i.toLocalFile() for i in event.mimeData().urls()]
-            # 接受文件夹、图片文件或视频文件的拖放
-            if any(osp.isdir(i) or i.lower().endswith(tuple(extensions)) or i.lower().endswith(video_extensions) for i in items):
+            # 接受文件夹、图片文件、视频文件或字幕文件的拖放
+            if any(
+                osp.isdir(i)
+                or i.lower().endswith(tuple(extensions))
+                or i.lower().endswith(video_extensions)
+                or i.lower().endswith(zimu_extensions)
+                for i in items
+            ):
                 event.accept()
             else:
                 event.ignore()
@@ -17980,19 +17995,23 @@ class LabelingWidget(QtWidgets.QWidget):
         
         # 检查是否有视频文件被拖放
         video_extensions = ('.asf', '.avi', '.m4v', '.mkv', '.mov', '.mp4', '.mpeg', '.mpg', '.ts', '.wmv')
+        zimu_extensions = ('.srt', '.ass', '.ssa')
         video_files = [i for i in items if i.lower().endswith(video_extensions)]
+        zimu_files = [i for i in items if i.lower().endswith(zimu_extensions)]
         if video_files:
-            # 同一批里还拖了字幕（.srt/.ass/.ssa）就一起带进工作台：打开视频后直接载入
-            zimu_files = [
-                i
-                for i in items
-                if i.lower().endswith((".srt", ".ass", ".ssa"))
-            ]
-            zimu_lujing = zimu_files[0] if zimu_files else None
-            # 使用延迟调用，让拖放操作先完成，避免阻塞资源管理器
+            # 同一批里还拖了字幕就一起带进工作台：第一份载入，其余自动往下分轨
             QTimer.singleShot(
                 100,
-                lambda: utils.open_video_file(self, video_files[0], zimu_lujing),
+                lambda: utils.open_video_file(
+                    self, video_files[0], zimu_files or None
+                ),
+            )
+            return
+
+        # 只拖了字幕：不开视频，直接开一个只管字幕的工作台
+        if zimu_files:
+            QTimer.singleShot(
+                100, lambda: utils.open_zimu_file(self, zimu_files)
             )
             return
         
