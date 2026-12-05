@@ -22,6 +22,7 @@
 入口：文件 -> 打开视频文件
 """
 
+import bisect
 import ctypes
 import ctypes.wintypes
 import json
@@ -159,6 +160,7 @@ JIEMIAN_BOFANGTOU_XUANZHONG = "jiemian/bofangtou_xuanzhong"  # 记住「播放�
 JIEMIAN_HEBING_YUZHI = "jiemian/shuohua_hebing"      # 记住⑨分说话人的「合并阈值」
 JIEMIAN_FENZU_GUIZE = "jiemian/shuohua_fenzu_guize"  # 记住⑨分说话人用哪条「分组规则」
 JIEMIAN_XINJIAN_XUANZHONG = "jiemian/xinjian_zimu_xuanzhong"  # 记住「建完字幕块顺手选中它」
+JIEMIAN_SUOLVETU = "jiemian/shijianzhou_suolvetu"   # 记住时间轴上「显示缩略图」开没开
 CHEXIAO_ZUIDA = 100               # 撤销栈最多留几版（照 AEG 的 Limits/Undo Levels）
 CHEXIAO_HEBING_MIAO = 1.5         # 同一类动作连着做，隔这么近就算一笔（长按挪块不刷爆栈）
 ZIMU_HOUZHUI = (".srt", ".ass", ".ssa")   # 认得的字幕文件后缀（拖进窗口就载入）
@@ -1797,6 +1799,144 @@ class _BofangXiancheng(QtCore.QThread):
             self.jieshu.emit("这段视频没有音轨")
             return
         self.jieshu.emit("")
+
+
+# ---------------------------------------------------------------------
+# 时间轴缩略图的抽帧线程
+#   只读文件、自己开一路解码器，跟 mpv 播放那一路各走各的 —— 抽帧时
+#   播放/拖动不受影响，反过来也不会把播放卡住。
+#   每次只抽"这一屏看得见的那些时刻"，抽完缓存起来；换屏再补。
+# ---------------------------------------------------------------------
+class _SuolvetuXiancheng(QtCore.QThread):
+    """后台抽一段缩略图：一次定位到段首，然后顺着往下解
+
+    为什么不是每个时刻都 seek 一次：长 GOP 的 AVC 每 seek 一次都要从关键帧
+    重解一遍，1080p 一个 seek 上百毫秒，一屏十几张就慢得没法看。段内是连续
+    的时刻，只需要第一次定位，后面 grab 丢掉中间帧即可（grab 比 read 轻）。
+    撞上跨太远的那一张，再补一次 seek 比空解几百帧划算。
+    """
+
+    chu_tu = pyqtSignal(int, int, int, object)   # 世代号, 网格ms, 实际ms, QImage
+    TIAO_ZUI_YUAN = 90          # 两张隔超过这么多帧就重新 seek（别硬 grab 过去）
+
+    def __init__(self, dai_hao, lujing, shi_jian, kuan, gao, parent=None):
+        super().__init__(parent)
+        self.dai_hao = int(dai_hao)
+        self.lujing = lujing
+        self.shi_jian = list(shi_jian)   # [(网格ms, 实际ms), ...] 递增
+        self.kuan = max(8, int(kuan))
+        self.gao = max(8, int(gao))
+        self._yunxing = True
+
+    def jiao_ting(self):
+        """只举牌，不等人（几路一起停时先都举牌，再逐个 wait）"""
+        self._yunxing = False
+
+    def tingzhi(self):
+        """外面要关窗 / 换片子：叫停并等它退出（最多两秒）"""
+        self._yunxing = False
+        self.wait(2000)
+
+    def _kai(self):
+        """开解码器：先试硬件解码（1080p 软解抽帧太慢），不行再退回普通打开"""
+        try:
+            cap = cv2.VideoCapture(
+                self.lujing,
+                cv2.CAP_FFMPEG,
+                [cv2.CAP_PROP_HW_ACCELERATION, cv2.VIDEO_ACCELERATION_ANY],
+            )
+            if cap.isOpened():
+                return cap
+            cap.release()
+        except Exception:  # noqa
+            pass
+        try:
+            cap = cv2.VideoCapture(self.lujing)
+            return cap if cap.isOpened() else None
+        except Exception:  # noqa
+            return None
+
+    def run(self):
+        cap = None
+        try:
+            cap = self._kai()
+            if cap is None:
+                return
+            fps = float(cap.get(cv2.CAP_PROP_FPS) or 0.0) or 25.0
+            xianzai = -1        # 解码器现在停在第几帧（-1 表示不知道，得先定位）
+            for wang_ms, zhen_ms in self.shi_jian:
+                if not self._yunxing:
+                    break
+                mu_biao = max(0, int(round(zhen_ms / 1000.0 * fps)))
+                if (
+                    xianzai < 0
+                    or mu_biao < xianzai
+                    or mu_biao - xianzai > self.TIAO_ZUI_YUAN
+                ):
+                    try:
+                        cap.set(cv2.CAP_PROP_POS_FRAMES, mu_biao)
+                    except Exception:  # noqa
+                        xianzai = mu_biao
+                    xianzai = mu_biao
+                # 顺序往下丢帧到目标（grab 只解不复原，比一张张 read 快）
+                while xianzai < mu_biao and self._yunxing:
+                    try:
+                        if not cap.grab():
+                            break
+                    except Exception:  # noqa
+                        break
+                    xianzai += 1
+                ok, zhen = False, None
+                try:
+                    ok, zhen = cap.read()
+                except Exception:  # noqa
+                    ok = False
+                xianzai += 1
+                if not ok or zhen is None:
+                    xianzai = -1
+                    continue
+                if not self._yunxing:
+                    break
+                try:
+                    tu = self._suo(zhen)
+                except Exception:  # noqa
+                    continue
+                if tu is None:
+                    continue
+                self.chu_tu.emit(self.dai_hao, int(wang_ms), int(zhen_ms), tu)
+        except Exception as cuowu:  # noqa
+            logger.error(f"视频工作台：抽缩略图出错 {cuowu}")
+        finally:
+            if cap is not None:
+                try:
+                    cap.release()
+                except Exception:  # noqa
+                    pass
+
+    def _suo(self, zhen):
+        """按格子比例裁好再缩：铺满一格不留黑边，也不会把人拉扁"""
+        h0, w0 = zhen.shape[:2]
+        if h0 <= 0 or w0 <= 0:
+            return None
+        bi = max(self.kuan / float(w0), self.gao / float(h0))
+        w1 = max(self.kuan, int(round(w0 * bi)))
+        h1 = max(self.gao, int(round(h0 * bi)))
+        xiao = cv2.resize(
+            zhen,
+            (w1, h1),
+            interpolation=cv2.INTER_AREA if bi < 1 else cv2.INTER_LINEAR,
+        )
+        y0 = max(0, (h1 - self.gao) // 2)
+        x0 = max(0, (w1 - self.kuan) // 2)
+        xiao = xiao[y0 : y0 + self.gao, x0 : x0 + self.kuan]
+        rgb = cv2.cvtColor(xiao, cv2.COLOR_BGR2RGB)
+        return QtGui.QImage(
+            rgb.data,
+            self.kuan,
+            self.gao,
+            3 * self.kuan,
+            QtGui.QImage.Format_RGB888,
+        ).copy()
 
 
 # ---------------------------------------------------------------------
@@ -3482,6 +3622,7 @@ def _du_gao_ji():
         for ming, jian_ming in (
             ("meihang_gao", JIEMIAN_MEIHANG_GAO),
             ("bo_fangda", JIEMIAN_BO_FANGDA),
+            ("suolvetu", JIEMIAN_SUOLVETU),
         ):
             zhi = pei.value(jian_ming, None)
             if zhi is not None:
@@ -3499,6 +3640,7 @@ def _cun_gao_ji(**xiang):
             jian_ming = {
                 "meihang_gao": JIEMIAN_MEIHANG_GAO,
                 "bo_fangda": JIEMIAN_BO_FANGDA,
+                "suolvetu": JIEMIAN_SUOLVETU,
             }.get(ming)
             if jian_ming is None:
                 continue
@@ -3583,6 +3725,22 @@ def _du_bo_fangda():
     if fang <= 0:
         return None
     return max(BO_FANGDA_ZUI_XIAO, min(fang, BO_FANGDA_ZUIDA))
+
+
+def _du_suolvetu():
+    """读「时间轴显示缩略图」开没开；没记录过就默认开着（1 = 开，0 = 关）"""
+    try:
+        zhi = _du_gao_ji().get("suolvetu")
+    except Exception:  # noqa
+        return True
+    if zhi is None or int(zhi) < 0:
+        return True
+    return bool(int(zhi))
+
+
+def _cun_suolvetu(kai):
+    """记下「时间轴显示缩略图」开没开"""
+    _cun_gao_ji(suolvetu=1 if kai else 0)
 
 
 def _du_zimu_wenjian(lu):
@@ -8027,6 +8185,12 @@ class ShijianZhou(QtWidgets.QWidget):
     ZUO_PAD = 12
     XIA_PAD = 6
     ZUI_XIAO_GAO = 70
+    SUOLVETU_GAO = 48               # 顶部缩略图那条带多高（关掉就是 0，不占地方）
+    SUOLVETU_ZUI_XIAO_GAO = 32      # 缩略图条下面剩不到一行字幕那么高就不显示（拖高时间轴再开）
+    SUOLVETU_DENG_MS = 120          # 播放头一动 / 视图一挪，隔这么久才开始抽（防抖）
+    SUOLVETU_BING = 6               # 同时开几路抽（1080p 一路太慢，几路并行才跟得上）
+    SUOLVETU_JIAN_MS = 1500         # 缩略图隔多久一张（片短就按这张数铺满，片长自动放宽）
+    SUOLVETU_ZUI_DUO = 600          # 全片总共留多少张（缩略图看个大概，够用就行）
     ZIMU_BIAN_KUAN = 6              # 离块边缘这么近就算点在边上（能左右拖）
     ZIMU_FEN_GE_KUAN = 4            # 离字幕带下边缘这么近就算点在下边缘上（能上下拖单行高度）
     ZIMU_BIAN_KUAN_DU = 2           # 字幕块描边粗细（奇数/偶数块交替两种颜色）
@@ -8072,6 +8236,24 @@ class ShijianZhou(QtWidgets.QWidget):
         self._tuo_bo = None             # 正在拖那个把手
         self._bo_shou_liang = False     # 鼠标是不是停在小把手上（停上去要亮起来）
 
+        # 时间轴顶部的视频缩略图条（没视频 / 手动关掉都不显示）
+        self._suolvetu_kai = _du_suolvetu()
+        self._suolvetu_lujing = ""
+        self._suolvetu_hua = QtCore.QTimer(self)     # 几路同时交图：攒一下再重画
+        self._suolvetu_hua.setSingleShot(True)
+        self._suolvetu_hua.setInterval(30)
+        self._suolvetu_hua.timeout.connect(self.update)
+        # 缩略图就一层：整片隔一段留一张，抽完就定死 —— 不跟着缩放 / 滚动重抽，
+        # 所以滚到哪儿都是现成的图，永远不会看到"重新刷一遍"
+        self._suolvetu_tu = OrderedDict()   # 时刻ms -> QImage
+        self._suolvetu_hao = 0
+        self._suolvetu_xian = []
+        self._suolvetu_gu = []           # 叫停了还没来得及退出的（等它自己退，别硬等）
+        self._suolvetu_huai = set()      # 抽不出来的时刻（别一遍遍重试，换片子才清）
+        self._suolvetu_deng = QtCore.QTimer(self)    # 抽帧防抖：视图 / 播放头一动就重新看缺不缺
+        self._suolvetu_deng.setSingleShot(True)
+        self._suolvetu_deng.setInterval(self.SUOLVETU_DENG_MS)
+        self._suolvetu_deng.timeout.connect(self._suolvetu_tan)
         # 视图窗口
         self._beishu = 1.0              # 1 = 整条铺满；越大越放大
         self._shi_ms = 0                # 视图左边界
@@ -8981,7 +9163,15 @@ class ShijianZhou(QtWidgets.QWidget):
 
     def shezhi_zai_bofang(self, zai):
         """外面告诉的：现在在播还是在暂停（实时滚动只在播的时候生效）"""
-        self._zai_bofang = bool(zai)
+        zai = bool(zai)
+        qian = self._zai_bofang
+        self._zai_bofang = zai
+        if qian and not zai:
+            # 一停下来接着把剩下的缩略图抽完（播放中不抽，见 _suolvetu_tan）
+            self._suolvetu_deng.start()
+        elif zai and not qian:
+            # 一开播就把抽帧停掉：抽帧是整片撒网，跟播放抢 CPU 会卡
+            self._suolvetu_ting_xian()
 
     def _suoding_bofangtou(self):
         """照 ARC：把播放头摆在视口正中间 —— 播放头看着不动，是时间轴在往左走
@@ -9005,14 +9195,326 @@ class ShijianZhou(QtWidgets.QWidget):
 
         左边让出 GUIDAO_KAIGUAN_KUAN 那么窄一条，专门放"开关轨道"的眼睛 ——
         波形、字幕带都从眼睛右边开始，鼠标坐标换算也跟着一起让。
+        顶上开着「显示缩略图」时先让出 SUOLVETU_GAO 那么高给缩略图条，
+        字幕带 / 波形都从它下面开始 —— 缩略图不压在字幕块底下（字幕块是不
+        透明的，压底下等于白抽）。
         """
         zuo = self.ZUO_PAD + self.GUIDAO_KAIGUAN_KUAN
+        ding = self.CHIDU_GAO + 6
+        gao = max(0, self.height() - ding - self.XIA_PAD)
+        if self._suolvetu_yao():
+            ding += self.SUOLVETU_GAO
+            gao = max(0, gao - self.SUOLVETU_GAO)
         return QtCore.QRect(
             zuo,
-            self.CHIDU_GAO + 6,
+            ding,
             max(0, self.width() - zuo - self.ZUO_PAD),
-            max(0, self.height() - self.CHIDU_GAO - 6 - self.XIA_PAD),
+            gao,
         )
+
+    def _suolvetu_yao(self):
+        """缩略图条要不要占地方：开着 + 有片子 + 挤掉这一条之后字幕带还看得清"""
+        if not self._suolvetu_kai or not self._suolvetu_lujing:
+            return False
+        if self._shichang <= 0:
+            return False
+        gao = self.height() - self.CHIDU_GAO - 6 - self.XIA_PAD
+        return gao - self.SUOLVETU_GAO >= self.SUOLVETU_ZUI_XIAO_GAO
+
+    def _suolvetu_qu(self):
+        """缩略图条占的那一条（轨道区正上方，横向跟轨道区一样宽）"""
+        if not self._suolvetu_yao():
+            return QtCore.QRect()
+        qu = self._guidao_qu()
+        return QtCore.QRect(
+            qu.left(), qu.top() - self.SUOLVETU_GAO, qu.width(), self.SUOLVETU_GAO
+        )
+
+    def _suolvetu_kai_qu(self):
+        """左上角那个「显示 / 隐藏缩略图」的小按钮：位置固定，不跟着缩略图条显隐跑"""
+        return QtCore.QRect(
+            self.ZUO_PAD,
+            4,
+            max(16, self.GUIDAO_KAIGUAN_KUAN - 6),
+            max(16, self.CHIDU_GAO - 8),
+        )
+
+    def _hua_suolvetu_kai(self, huabi):
+        """画那个小按钮：开着是实心蓝底，关掉变灰底 + 一道斜杠（跟开关轨道一个意思）"""
+        c = _ys()
+        ju = self._suolvetu_kai_qu()
+        kai = bool(self._suolvetu_kai)
+        huabi.save()
+        huabi.setRenderHint(QtGui.QPainter.Antialiasing, True)
+        huabi.setPen(QtGui.QPen(QtGui.QColor(c["biankuang"]), 1))
+        huabi.setBrush(
+            QtGui.QBrush(QtGui.QColor(c["zhuse"] if kai else c["mian"]))
+        )
+        huabi.drawRoundedRect(ju.adjusted(0, 0, -1, -1), 3, 3)
+        ziti = huabi.font()
+        ziti.setPointSize(7)
+        ziti.setBold(True)
+        huabi.setFont(ziti)
+        huabi.setPen(QtGui.QColor(c["wenzi"] if kai else c["wenzi_ci"]))
+        huabi.drawText(ju, Qt.AlignCenter, "图")
+        if not kai:
+            huabi.setPen(QtGui.QPen(QtGui.QColor(c["wenzi_ci"]), 1))
+            huabi.drawLine(
+                ju.left() + 3, ju.bottom() - 3, ju.right() - 3, ju.top() + 3
+            )
+        huabi.restore()
+
+    # ---- 缩略图 ----
+    def shezhi_shipin_lujing(self, lu):
+        """外面换了片子（或只开字幕、根本没片子）就调这儿：旧图全丢，重新抽"""
+        lu = str(lu or "")
+        if lu == self._suolvetu_lujing:
+            return
+        self._suolvetu_qing()
+        self._suolvetu_lujing = lu
+        self._suolvetu_hao += 1        # 换了世代：还在跑的那批结果一律作废
+        self._jing_huancun = None
+        self.update()
+        self._suolvetu_deng.start()
+
+    def shezhi_suolvetu(self, kai):
+        """开 / 关「显示缩略图」：关掉后高度立刻收回去，也不再抽帧
+
+        关掉时**不清已抽的图**（只停线程）：再打开时整条缩略图原样回来，
+        不用重抽一遍 —— 否则每次开关都是一次"重新加载"，能看出来。
+        """
+        kai = bool(kai)
+        if kai == self._suolvetu_kai:
+            return
+        self._suolvetu_kai = kai
+        _cun_suolvetu(kai)
+        self._jing_huancun = None
+        if kai:
+            self.update()
+            self._suolvetu_deng.start()
+        else:
+            self._suolvetu_deng.stop()
+            self._suolvetu_ting_xian()
+            self.update()
+
+    def suolvetu_kai(self):
+        return bool(self._suolvetu_kai)
+
+    def suolvetu_ting(self):
+        """外面关窗时叫一声：先把抽帧线程停了，别让它在关窗后背着一路解码"""
+        self._suolvetu_deng.stop()
+        self._suolvetu_qing()
+        # 关窗了就没有"后台慢慢退"的余地：这儿必须真等到它退干净
+        for xian in list(self._suolvetu_gu):
+            xian.wait(2000)
+            if xian.isFinished():
+                xian.deleteLater()
+        self._suolvetu_gu.clear()
+
+    def _suolvetu_ting_xian(self):
+        """把手上这几路抽帧叫停（不清图）：先都举牌，再挨个等一小会儿
+
+        等得很短：一路可能正解着一串，硬等会把界面拖住。等不到的就记进
+        「还没退干净的」，让它在后台自己退出、自己收尸 —— 抽帧线程每解一张
+        都会看一眼举牌，退得很快。
+        """
+        xian_lie = self._suolvetu_xian
+        self._suolvetu_xian = []
+        if not xian_lie:
+            return
+        for xian in xian_lie:
+            xian.jiao_ting()
+        for xian in xian_lie:
+            if xian.wait(120):
+                xian.deleteLater()
+            else:
+                self._suolvetu_gu.append(xian)
+                xian.finished.connect(self._suolvetu_gu_wan)
+
+    def _suolvetu_gu_wan(self):
+        """没退干净的线程退出来了：从名单里摘掉、销毁"""
+        xian = self.sender()
+        if xian is None:
+            return
+        if xian in self._suolvetu_gu:
+            self._suolvetu_gu.remove(xian)
+        xian.deleteLater()
+
+    def _suolvetu_qing(self):
+        """清掉整片缩略图、把正在跑的抽帧线程都叫停（换片子走这儿）"""
+        self._suolvetu_tu.clear()
+        self._suolvetu_huai.clear()
+        self._suolvetu_ting_xian()
+
+    def _ge_kuan(self):
+        """一格多宽：正好一张 16:9 的图，一格挨一格，中间不留缝"""
+        gao = self.SUOLVETU_GAO - 6
+        return max(16, int(round(gao * 16 / 9.0)))
+
+    def _suolvetu_ge_lie(self):
+        """这一屏的格子：[(左边界x, 时刻ms), ...]，外加「一格多少毫秒」
+
+        时刻对齐到固定的时间网格（不是按屏幕左边算），所以横向滚一下
+        格子不会全体变号 —— 一格该配哪张图是定死的，不用重算。
+        """
+        qu = self._suolvetu_qu()
+        kuan = self._ge_kuan()
+        if qu.isEmpty():
+            return [], kuan, 0
+        ke = self._keshi_ms()
+        if qu.width() <= 0 or ke <= 0:
+            return [], kuan, 0
+        bu = max(100, int(round(ke * kuan / float(qu.width())) / 100) * 100)
+        ms0 = self._x_to_ms(qu.left(), xifu=False)
+        i = int(math.floor(float(ms0) / bu))
+        lie = []
+        while True:
+            ms = i * bu
+            x = self._ms_to_x(ms)
+            if x >= qu.right() or len(lie) > 500:
+                break
+            lie.append((x, ms))
+            i += 1
+        return lie, kuan, bu
+
+    def _suolvetu_jian(self):
+        """缩略图隔多久一张：全片就想留这么多张，间隔按片长摊开"""
+        if self._shichang <= 0:
+            return 0
+        return max(self.SUOLVETU_JIAN_MS, int(self._shichang / self.SUOLVETU_ZUI_DUO))
+
+    def _suolvetu_tan(self):
+        """缺哪张抽哪张：全片一次性排完，几路并行铺满
+
+        缩略图只是看个大概，所以全片就固定这么多张，**抽完就定死**：
+        滚动、缩放、开关都不重抽 —— 图一直躺在内存里，滚到哪儿都是现成的，
+        不会出现"又刷一遍"。开头没抽完的那一下按离视图近的先来。
+        播放中不抽（跟播放抢 CPU 会卡），暂停后接着把剩下的补齐。
+        """
+        if not self._suolvetu_yao() or self._suolvetu_xian:
+            return
+        if self._zai_bofang:
+            return
+        if len(self._suolvetu_gu) >= self.SUOLVETU_BING * 2:
+            # 上一批还在后台慢慢退：别再叠新的，隔一会儿再来看
+            QtCore.QTimer.singleShot(300, self._suolvetu_tan)
+            return
+        jian = self._suolvetu_jian()
+        if jian <= 0:
+            return
+        man = int(self._shichang / jian) + 1
+        if len(self._suolvetu_tu) >= man:
+            return
+        # 全片该有的时刻，按离当前视图中心的远近排：眼前的先来
+        zhong = self._shi_ms + self._keshi_ms() // 2
+        lie = [i * jian for i in range(man)]
+        lie = [
+            ms
+            for ms in lie
+            if ms not in self._suolvetu_tu and ms not in self._suolvetu_huai
+        ]
+        lie.sort(key=lambda ms: abs(ms - zhong))
+        if not lie:
+            return
+        gao = self.SUOLVETU_GAO - 6
+        kuan = self._ge_kuan()
+        kong_lu = min(self.SUOLVETU_BING, max(1, len(lie)))
+        # 每路一段连着的时刻：一路一次定位就能顺着抽一串，不用一张一张 seek
+        kuai = max(1, (len(lie) + kong_lu - 1) // kong_lu)
+        for i in range(0, len(lie), kuai):
+            yi_duan = lie[i : i + kuai]
+            xian = _SuolvetuXiancheng(
+                self._suolvetu_hao,
+                self._suolvetu_lujing,
+                [(ms, ms) for ms in yi_duan],
+                kuan,
+                gao,
+                self,
+            )
+            xian.chu_tu.connect(self._shoudao_suolvetu, Qt.QueuedConnection)
+            xian.finished.connect(self._suolvetu_xian_wan)
+            self._suolvetu_xian.append(xian)
+            xian.start()
+
+    def _shoudao_suolvetu(self, dai_hao, ms, _zhen_ms, tu):
+        """收到一张：进缓存；重画攒一下，别一张一刷"""
+        if int(dai_hao) != self._suolvetu_hao:
+            return
+        self._suolvetu_tu[int(ms)] = tu
+        if not self._suolvetu_hua.isActive():
+            self._suolvetu_hua.start()
+
+    def _suolvetu_xian_wan(self):
+        """一路跑完：放掉它；全退完了就对账，把没出来的记成坏帧（别反复重试）"""
+        xian = self.sender()
+        if xian not in self._suolvetu_xian:
+            return          # 已经被换片子 / 关窗那边清掉了，别动新线程的位置
+        self._suolvetu_xian.remove(xian)
+        xian.deleteLater()
+        if self._suolvetu_xian:
+            return
+        jian = self._suolvetu_jian()
+        man = int(self._shichang / jian) + 1 if jian > 0 else 0
+        for i in range(man):
+            ms = i * jian
+            if ms not in self._suolvetu_tu:
+                self._suolvetu_huai.add(ms)
+        if not self._zai_bofang:
+            QtCore.QTimer.singleShot(0, self._suolvetu_tan)
+
+    @staticmethod
+    def _zui_jin(you, ms):
+        """已排好序的时刻表里，离 ms 最近的那个"""
+        i = bisect.bisect_left(you, ms)
+        if i <= 0:
+            return you[0]
+        if i >= len(you):
+            return you[-1]
+        return you[i] if (you[i] - ms) < (ms - you[i - 1]) else you[i - 1]
+
+    @staticmethod
+    def _hua_chongman(huabi, ju, tu):
+        """把一张图按比例裁满这一格（不留黑边、不把人拉扁）"""
+        tw, th = ju.width(), ju.height()
+        iw, ih = tu.width(), tu.height()
+        if tw <= 0 or th <= 0 or iw <= 0 or ih <= 0:
+            return
+        if iw * th >= tw * ih:          # 图比格子更宽：左右裁
+            sw = max(1, min(iw, int(round(ih * tw / float(th)))))
+            sx = max(0, (iw - sw) // 2)
+            yuan = QtCore.QRect(sx, 0, sw, ih)
+        else:                           # 图比格子更高：上下裁
+            sh = max(1, min(ih, int(round(iw * th / float(tw)))))
+            sy = max(0, (ih - sh) // 2)
+            yuan = QtCore.QRect(0, sy, iw, sh)
+        huabi.drawImage(ju, tu, yuan)
+
+    def _hua_suolvetu(self, huabi):
+        """把抽好的图贴到那条带里，一格紧挨一格铺满
+
+        画在实时层：静层里只有这条带子的底色，图一张张盖上去 —— 新图出来时
+        只重画这一小块。每格取「时间上最近的那张」，所以不管滚到哪、放多大，
+        都有图，不存在"这一格还没抽到"。还没抽完之前只画个暗格。
+        """
+        qu = self._suolvetu_qu()
+        if qu.isEmpty():
+            return
+        c = _ys()
+        gao = self.SUOLVETU_GAO - 6
+        lie, kuan, _bu = self._suolvetu_ge_lie()
+        you = sorted(self._suolvetu_tu)
+        kong = QtGui.QColor(c["bo_di"]).lighter(140)
+        huabi.save()
+        huabi.setClipRect(qu)
+        huabi.setPen(Qt.NoPen)
+        for x, ms in lie:
+            ju = QtCore.QRect(x, qu.top() + 3, min(kuan, qu.right() - x + 1), gao)
+            tu = self._suolvetu_tu.get(self._zui_jin(you, ms)) if you else None
+            if tu is None:
+                huabi.fillRect(ju, kong)
+            else:
+                self._hua_chongman(huabi, ju, tu)
+        huabi.restore()
 
     def _ms_to_x(self, ms):
         qu = self._guidao_qu()
@@ -9059,6 +9561,10 @@ class ShijianZhou(QtWidgets.QWidget):
         # 先贴静层：背景、波形、刻度、字幕块、重叠标记这些不跟鼠标走的东西，
         # 全在这张现成的图里（Qt 只合成要擦的那一小块，所以擦一条窄带就只贴一条）
         huabi.drawPixmap(0, 0, self._jing_tu())
+        # 缩略图那条带：图本身画在实时层（新图出来只重画这一块），
+        # 静层里只有一个底色。抽帧是防抖发起的，视图 / 播放头一动就重新看缺不缺。
+        self._hua_suolvetu(huabi)
+        self._suolvetu_deng.start()
         # 再画实时层：提取中「正在讲的那一段」、播放头、它正压着的那块、
         # 鼠标悬停的高亮、吸附线、鼠标处的时间线
         # 字幕相关的这几层也裁在轨道区里（跟静层一个道理，别露到下面去）
@@ -9077,6 +9583,8 @@ class ShijianZhou(QtWidgets.QWidget):
         huabi.setClipRect(qu)
         self._hua_jian_qu(huabi, qu)
         huabi.restore()
+        # 左上角那个显示 / 隐藏缩略图的小按钮：画在最上面，别被刻度盖掉
+        self._hua_suolvetu_kai(huabi)
         huabi.end()
 
     def shezhi_jian_qu(self, qi_ms=None, zhi_ms=None):
@@ -9274,6 +9782,8 @@ class ShijianZhou(QtWidgets.QWidget):
             # 切片点预览：开关 + 设置（切点位置的算法全看设置，设置一改要重画）
             self._qiepian_yulan,
             tuple(sorted(self._qiepian_peizhi.items())),
+            # 缩略图条开没开（开 / 关都会让轨道区上下挪一截，整张得重画）
+            self._suolvetu_yao(),
         )
         if self._jing_huancun is not None and self._jing_huancun[0] == key:
             return self._jing_huancun[1]
@@ -9285,6 +9795,16 @@ class ShijianZhou(QtWidgets.QWidget):
 
         bo = self._bo_qu(qu)
         huabi.fillRect(bo, QtGui.QColor(c["bo_di"]))
+
+        # 缩略图条：底色 + 下沿一条细线（图本身在实时层盖上去，见 _hua_suolvetu）
+        suo = self._suolvetu_qu()
+        if not suo.isEmpty():
+            di = QtGui.QColor(c["bo_di"])
+            huabi.fillRect(suo, di.lighter(108))
+            huabi.setPen(QtGui.QPen(QtGui.QColor(c["bo_zhong"]), 1))
+            huabi.drawLine(
+                suo.left(), suo.bottom() + 1, suo.right(), suo.bottom() + 1
+            )
 
         # 中线：整条一条、颜色极淡（深色主题照 ARC 取色 #373839）。粗细看
         # BO_ZHONG_GAO。画在波形底下，有波形的地方让波形自己盖住
@@ -10953,6 +11473,11 @@ class ShijianZhou(QtWidgets.QWidget):
             return
         if event.button() == Qt.LeftButton and self._shichang > 0:
             x, y = event.pos().x(), event.pos().y()
+            # 左上角那个小按钮：开 / 关缩略图条（关掉就跟没加缩略图时一模一样）
+            if self._suolvetu_kai_qu().contains(x, y):
+                self.shezhi_suolvetu(not self._suolvetu_kai)
+                event.accept()
+                return
             # 刻度条那一条只归播放头，最先接住：
             # 轨道多了往下滚以后，最上面那几行会探到刻度条位置（画面上被裁掉
             # 看不见，可坐标还在），不先拦这一下，点刻度就被"看不见的块 /
@@ -11459,6 +11984,11 @@ class ShijianZhou(QtWidgets.QWidget):
         a_qie = cai.addAction("以时间轴切片")
         a_qie.setEnabled(bool(self._zimu))
         a_shezhi = cai.addAction("切片设置…")
+        # 缩略图开关：有片子才给点（只开字幕时没东西可抽）
+        a_suolvetu = cai.addAction("显示缩略图")
+        a_suolvetu.setCheckable(True)
+        a_suolvetu.setChecked(bool(self._suolvetu_kai))
+        a_suolvetu.setEnabled(bool(self._suolvetu_lujing))
 
         zhou = lie = None
         if callable(self.tian_weizhi):
@@ -11530,6 +12060,8 @@ class ShijianZhou(QtWidgets.QWidget):
             self.qiepian.emit()
         elif dian_xuan is a_shezhi:
             self.qiepian_shezhi.emit()
+        elif dian_xuan is a_suolvetu:
+            self.shezhi_suolvetu(not self._suolvetu_kai)
         if callable(self.dian_weizhi):
             self.dian_weizhi(dian_xuan, zhou, lie)
 
@@ -16519,6 +17051,7 @@ class VideoWorkDialog(QtWidgets.QDialog):
         self.jindu_tiao.shezhi_bofangtou(0)
         self.shijianzhou.shezhi_shichang(self.shichang_ms)
         self.shijianzhou.shezhi_fps(self.fps)
+        self.shijianzhou.shezhi_shipin_lujing(lujing)   # 缩略图按这一部片子抽
         self.bianji_mianban.shezhi_fps(self.fps)
         self.shijianzhou.shezhi_bofangtou(0)
         self.shijianzhou.qingkong_bofang()
@@ -16659,6 +17192,7 @@ class VideoWorkDialog(QtWidgets.QDialog):
         self.jindu_tiao.shezhi_bofangtou(0)
         self.shijianzhou.shezhi_shichang(self.shichang_ms)
         self.shijianzhou.shezhi_fps(self.fps)
+        self.shijianzhou.shezhi_shipin_lujing("")   # 没片子：缩略图条不占地方
         self.bianji_mianban.shezhi_fps(self.fps)
         self.shijianzhou.shezhi_bofangtou(0)
         self.shijianzhou.qingkong_bofang()
@@ -22953,6 +23487,8 @@ class VideoWorkDialog(QtWidgets.QDialog):
             self._qiepian_xiancheng.ting()
             self._qiepian_xiancheng.wait(5000)
             self._qiepian_xiancheng = None
+        # 时间轴的缩略图抽帧线程同理：先叫停再关窗（它背后带着一路解码器）
+        self.shijianzhou.suolvetu_ting()
         # ⑨ 文字颜色提取还在跑也一样：让它收手再关
         if self._yanse_xiancheng is not None:
             self._yanse_xiancheng.ting()
