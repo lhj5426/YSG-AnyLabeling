@@ -6969,7 +6969,8 @@ class ZimuBianjiMianban(QtWidgets.QSplitter):
     def __init__(self, parent=None):
         super().__init__(Qt.Vertical, parent)
         self.setHandleWidth(9)
-        self.setChildrenCollapsible(False)
+        # 允许拖到 0：字幕列表 / 字幕编辑区都能被直接挤没（校对轴的时候用不上）
+        self.setChildrenCollapsible(True)
         self._zimu = []
         self._fujia = []        # 每条的字段表（样式 / 说话人 / 层 / 边距 / 特效 / 注释）
         self._xu = -1           # 手动选中（正在编辑）的是第几条

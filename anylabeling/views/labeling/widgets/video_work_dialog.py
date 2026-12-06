@@ -161,6 +161,25 @@ JIEMIAN_HEBING_YUZHI = "jiemian/shuohua_hebing"      # 记住⑨分说话人的�
 JIEMIAN_FENZU_GUIZE = "jiemian/shuohua_fenzu_guize"  # 记住⑨分说话人用哪条「分组规则」
 JIEMIAN_XINJIAN_XUANZHONG = "jiemian/xinjian_zimu_xuanzhong"  # 记住「建完字幕块顺手选中它」
 JIEMIAN_SUOLVETU = "jiemian/shijianzhou_suolvetu"   # 记住时间轴上「显示缩略图」开没开
+JIEMIAN_CANG_SHIPIN = "jiemian/ceng_cang_shipin"     # 记住「隐藏视频区域」开没开
+JIEMIAN_CANG_LIEBIAO = "jiemian/ceng_cang_liebiao"   # 记住「隐藏字幕列表」开没开
+JIEMIAN_CANG_BIANJI = "jiemian/ceng_cang_bianji"     # 记住「隐藏字幕编辑区」开没开
+JIEMIAN_CANG_ZHOU = "jiemian/ceng_cang_shijianzhou"  # 记住「隐藏时间轴」开没开
+JIEMIAN_BIANJI_HUAN = "jiemian/bianji_huan_zhou"     # 记住「字幕编辑区和时间轴互换」开没开
+JIEMIAN_CENG_SHUN = "jiemian/ceng_shun"              # 记住三块区域从上到下的排列（如 lie,bian,zhou）
+JIEMIAN_SHIPIN_YOU = "jiemian/shipin_zai_you"        # 记住视频列在右边（1）还是左边（0）
+JIEMIAN_TIANZI = "jiemian/tianzi"                     # 记住田字布局（左列画面+时间轴）开没开
+JIEMIAN_TIANZI_BILI = "jiemian/tianzi_bili"           # 记住田字下排左右两块的宽度
+JIEMIAN_TIANZI_SHANG = "jiemian/tianzi_shang"         # 记住田字上排左右两块的宽度
+JIEMIAN_TIANZI_XIA_GAO = "jiemian/tianzi_xia_gao"     # 旧版田字里时间轴那块的高度（留着兼容老配置）
+JIEMIAN_TIANZI_XIAN = "jiemian/tianzi_xian"           # 田字四条线：上竖线,下竖线,左横线,右横线（像素）
+# 四块区域：内部名 / 右键菜单上那一行字 / 记在 gongzuotai.ini 的哪一项
+CENG_CANG_JIAN = (
+    ("shipin", "隐藏视频区域", JIEMIAN_CANG_SHIPIN),
+    ("liebiao", "隐藏字幕列表", JIEMIAN_CANG_LIEBIAO),
+    ("bianji", "隐藏字幕编辑区", JIEMIAN_CANG_BIANJI),
+    ("zhou", "隐藏时间轴", JIEMIAN_CANG_ZHOU),
+)
 CHEXIAO_ZUIDA = 100               # 撤销栈最多留几版（照 AEG 的 Limits/Undo Levels）
 CHEXIAO_HEBING_MIAO = 1.5         # 同一类动作连着做，隔这么近就算一笔（长按挪块不刷爆栈）
 ZIMU_HOUZHUI = (".srt", ".ass", ".ssa")   # 认得的字幕文件后缀（拖进窗口就载入）
@@ -551,6 +570,8 @@ def _yangshi_quanju():
     QSplitter::handle:horizontal {{ width: 9px; }}
     QSplitter::handle:vertical {{ height: 9px; }}
     QSplitter::handle:hover {{ background-color: {c['zhuse']}; }}
+    QWidget#YsgShangXiaGang {{ background-color: transparent; border-radius: 3px; }}
+    QWidget#YsgShangXiaGang:hover {{ background-color: {c['zhuse']}; }}
     """
 
 
@@ -8174,6 +8195,9 @@ class ShijianZhou(QtWidgets.QWidget):
     # 右键菜单末尾「谁放在下方」那两项由主窗口填（菜单是模态的，只能回调进来）
     tian_weizhi = None          # 回调：往菜单里加那两项，返回 (时间轴项, 列表项)
     dian_weizhi = None          # 回调：菜单关掉后处理点中的那项
+    # 「四块区域藏 / 显」那四项也一样由主窗口填（画面收起来了还得点得回来）
+    tian_ceng = None            # 回调：往菜单里加那四项，返回 {action: 区域名}
+    dian_ceng = None            # 回调：菜单关掉后处理点中的那一项
     # 回调：拿主窗口那边记的播放头（毫秒）。时间轴自己那份 _bofangtou 只在
     # 定位 / 拖动时被喂，右键那一刻不一定是准的，菜单里算前后块得问主窗口。
     bofangtou_qu = None
@@ -11994,6 +12018,10 @@ class ShijianZhou(QtWidgets.QWidget):
         if callable(self.tian_weizhi):
             cai.addSeparator()
             zhou, lie = self.tian_weizhi(cai)
+        ji_ceng = {}
+        if callable(self.tian_ceng):
+            cai.addSeparator()
+            ji_ceng = self.tian_ceng(cai)
 
         dian_xuan = cai.exec_(quanju)
         if dian_xuan is None:
@@ -12064,6 +12092,8 @@ class ShijianZhou(QtWidgets.QWidget):
             self.shezhi_suolvetu(not self._suolvetu_kai)
         if callable(self.dian_weizhi):
             self.dian_weizhi(dian_xuan, zhou, lie)
+        if callable(self.dian_ceng):
+            self.dian_ceng(dian_xuan, ji_ceng)
 
     def leaveEvent(self, event):
         self._xuanfu_x = None
@@ -12232,6 +12262,200 @@ class ShangXiaFenlan(QtWidgets.QSplitter):
             return
         self._shou_zhe = shou
         self.zui_di_le.emit(shou)
+
+
+class SiXiangGe(QtWidgets.QWidget):
+    """田字四宫格：四条分界线各管各的，拖哪条只动它挨着的两块
+
+    上排「块A | 块B」   竖线 x_shang 分这两块
+    下排「块C | 块D」   竖线 x_xia   分这两块
+    左列「块A / 块C」   横线 y_zuo   分这两块
+    右列「块B / 块D」   横线 y_you   分这两块
+
+    四条线全独立：拖上竖线只有 A/B 变宽窄，C/D 一点不动；拖左横线只有
+    A/C 变高低，B/D 一点不动。上下竖线错开时中间那条竖缝、左右横线错开
+    时中间那条横缝，就是本控件的底色（四条线全独立绕不开这个代价）。
+    """
+
+    bian_le = QtCore.pyqtSignal(str)      # 哪条线拖完了："shang"/"xia"/"zuo"/"you"
+
+    XI = 9          # 拖动条粗细（跟别处分栏手把一样宽）
+    ZUI = 8         # 每块最少留这么宽 / 高，再小就拖不动了
+
+    def __init__(self, fu=None):
+        super().__init__(fu)
+        self.blk = [None, None, None, None]     # A 左上 / B 右上 / C 左下 / D 右下
+        self.x_shang = 0                        # 上竖线（像素）
+        self.x_xia = 0                          # 下竖线
+        self.y_zuo = 0                          # 左横线
+        self.y_you = 0                          # 右横线
+        self._tuo = None
+        self._qi = None
+        self.bi = None          # 四条线的比例（窗口变大变小时照这个跟着缩）
+        self.gang = {}
+        for ming in ("shang", "xia", "zuo", "you"):
+            g = QtWidgets.QWidget(self)
+            g.setCursor(
+                Qt.SizeHorCursor if ming in ("shang", "xia") else Qt.SizeVerCursor
+            )
+            g.setStyleSheet("background: transparent;")
+            g.installEventFilter(self)
+            self.gang[ming] = g
+
+    # ---- 摆位置 ----
+    def shezhi_kuai(self, a, b, c, d):
+        """四块按 A 左上 / B 右上 / C 左下 / D 右下 塞进来"""
+        for i, w in enumerate((a, b, c, d)):
+            if w is None:
+                continue
+            if w.parentWidget() is not self:
+                w.setParent(self)
+            w.show()        # setParent 会让它变隐藏，挂进来得显出来
+            self.blk[i] = w
+        self.bai()
+
+    def shezhi_xian(self, x_shang, x_xia, y_zuo, y_you):
+        W, H = max(1, self.width()), max(1, self.height())
+        self.x_shang = int(x_shang if x_shang else W // 2)
+        self.x_xia = int(x_xia if x_xia else W // 2)
+        self.y_zuo = int(y_zuo if y_zuo else H // 2)
+        self.y_you = int(y_you if y_you else H // 2)
+        self.bai()
+
+    def xian(self):
+        """现在四条线的位置（存配置用）"""
+        return (self.x_shang, self.x_xia, self.y_zuo, self.y_you)
+
+    def _jia(self, zhi, zong):
+        return max(self.ZUI, min(zong - self.ZUI, int(zhi)))
+
+    def bai(self):
+        W, H = self.width(), self.height()
+        if W <= 0 or H <= 0:
+            return
+        x1 = self._jia(self.x_shang or W // 2, W)
+        x2 = self._jia(self.x_xia or W // 2, W)
+        y1 = self._jia(self.y_zuo or H // 2, H)
+        y2 = self._jia(self.y_you or H // 2, H)
+        self.x_shang, self.x_xia = x1, x2
+        self.y_zuo, self.y_you = y1, y2
+        a, b, c, d = self.blk
+        if a is not None:
+            a.setGeometry(0, 0, x1, y1)
+        if b is not None:
+            b.setGeometry(x1, 0, W - x1, y2)
+        if c is not None:
+            c.setGeometry(0, y1, x2, H - y1)
+        if d is not None:
+            d.setGeometry(x2, y2, W - x2, H - y2)
+        ban = self.XI // 2
+        # 拖动条照「这条边真正露出来的整段」铺：错位时两块长短不一，
+        # 取并集 —— 手放在这条边的哪一段都能抓，不用非得去接缝处。
+        shang_gao = max(y1, y2)          # 上竖线：A 右边缘(0..y1) ∪ B 左边缘(0..y2)
+        xia_ding = min(y1, y2)           # 下竖线：C 右边缘(y1..H) ∪ D 左边缘(y2..H)
+        zuo_kuan = max(x1, x2)           # 左横线：A 下边缘(0..x1) ∪ C 上边缘(0..x2)
+        you_qi = min(x1, x2)             # 右横线：B 下边缘(x1..W) ∪ D 上边缘(x2..W)
+        self.gang["shang"].setGeometry(x1 - ban, 0, self.XI, max(1, shang_gao))
+        self.gang["xia"].setGeometry(
+            x2 - ban, xia_ding, self.XI, max(1, H - xia_ding)
+        )
+        self.gang["zuo"].setGeometry(0, y1 - ban, max(1, zuo_kuan), self.XI)
+        self.gang["you"].setGeometry(
+            you_qi, y2 - ban, max(1, W - you_qi), self.XI
+        )
+        for g in self.gang.values():
+            g.raise_()
+        self.bi = (
+            x1 / float(W),
+            x2 / float(W),
+            y1 / float(H),
+            y2 / float(H),
+        )
+
+    def resizeEvent(self, shi):
+        super().resizeEvent(shi)
+        W, H = self.width(), self.height()
+        if self.bi and W > 0 and H > 0:
+            self.x_shang = int(W * self.bi[0])
+            self.x_xia = int(W * self.bi[1])
+            self.y_zuo = int(H * self.bi[2])
+            self.y_you = int(H * self.bi[3])
+        self.bai()
+
+    def eventFilter(self, dui, shi):
+        ming = None
+        for k, g in self.gang.items():
+            if dui is g:
+                ming = k
+                break
+        if ming is None:
+            return super().eventFilter(dui, shi)
+        lei = shi.type()
+        if lei == QtCore.QEvent.MouseButtonPress:
+            self._tuo = ming
+            self._qi = shi.globalPos()
+            return True
+        if lei == QtCore.QEvent.MouseMove and self._tuo == ming:
+            d = shi.globalPos() - self._qi
+            self._qi = shi.globalPos()
+            W, H = max(1, self.width()), max(1, self.height())
+            if ming == "shang":
+                self.x_shang = self._jia(self.x_shang + d.x(), W)
+            elif ming == "xia":
+                self.x_xia = self._jia(self.x_xia + d.x(), W)
+            elif ming == "zuo":
+                self.y_zuo = self._jia(self.y_zuo + d.y(), H)
+            else:
+                self.y_you = self._jia(self.y_you + d.y(), H)
+            self.bai()
+            return True
+        if lei == QtCore.QEvent.MouseButtonRelease and self._tuo == ming:
+            self._tuo = None
+            self._qi = None
+            self.bian_le.emit(ming)
+            return True
+        return super().eventFilter(dui, shi)
+
+
+class ShangXiaGang(QtWidgets.QWidget):
+    """一条上下拖的细线（握把）：夹在两块之间，只管下面那一块的高度
+
+    田字布局里时间轴塞进了画面列，跟画面竖着摞 —— 这一列不是 QSplitter
+    （画面里那套零件搬不得），没有现成的拉手可挂，就给它这么一条：
+    上拖，下面那块变高；下拖，变矮。上面画面自己把剩下的空间吃掉。
+    """
+
+    an_xia = QtCore.pyqtSignal()        # 按住了（外面把当前高度记下来）
+    tuo = QtCore.pyqtSignal(int)        # 拖动位移（像素，往下为正）
+    song_kai = QtCore.pyqtSignal()      # 松手了
+
+    def __init__(self, fu=None):
+        super().__init__(fu)
+        self.setObjectName("YsgShangXiaGang")
+        self.setFixedHeight(9)
+        self.setCursor(Qt.SizeVerCursor)
+        self._qi = None
+
+    def mousePressEvent(self, shijian):
+        if shijian.button() == Qt.LeftButton:
+            self._qi = shijian.globalPos().y()
+            self.an_xia.emit()
+            shijian.accept()
+            return
+        super().mousePressEvent(shijian)
+
+    def mouseMoveEvent(self, shijian):
+        if self._qi is not None:
+            self.tuo.emit(int(shijian.globalPos().y()) - self._qi)
+            shijian.accept()
+            return
+        super().mouseMoveEvent(shijian)
+
+    def mouseReleaseEvent(self, shijian):
+        if self._qi is not None:
+            self._qi = None
+            self.song_kai.emit()
+        super().mouseReleaseEvent(shijian)
 
 
 # ---------------------------------------------------------------------
@@ -14333,6 +14557,11 @@ class VideoWorkDialog(QtWidgets.QDialog):
         # 界面记忆（窗口位置 / 分栏 / 标签页 / 时间轴缩放）跟「谁在下面」存同一个地方：
         # 软件根目录的 gongzuotai.ini
         self._weizhi_peizhi = buju_qsettings()
+        # 四块区域（视频 / 字幕列表 / 字幕编辑区 / 时间轴）各自的「藏起来」状态
+        self._ceng_cang = self._du_ceng_cang()
+        # 窗口空白处右键也放一份那四项：四块都藏了的时候靠它收回来
+        self.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.customContextMenuRequested.connect(self._tan_kongbai_caidan)
         # 上次关窗时的窗口位置 + 大小：存过就还原，头一回给 1280x800
         if self._weizhi_peizhi.value(JIEMIAN_ZHENGGE_JIAN):
             self.restoreGeometry(self._weizhi_peizhi.value(JIEMIAN_ZHENGGE_JIAN))
@@ -14503,12 +14732,12 @@ class VideoWorkDialog(QtWidgets.QDialog):
             self.yinpin = _YinpinDaiLi(self.mpv)
             self.yinpin.setVolume(0 if JINGYIN else int(MO_REN_YINLIANG))
 
-        # 「时间轴」和「字幕列表」谁在下面（右键点这两块能切）。
-        # 上次切过就按上次的来，头一回默认时间轴在下（打轴的摆法）。
-        self._liebiao_zai_xia = (
-            str(self._weizhi_peizhi.value(WEIZHI_PEIZHI_JIAN, "shijianzhou"))
-            == "liebiao"
-        )
+        # 三块（时间轴 / 字幕编辑区 / 字幕列表）从上到下的排列。右键菜单里能
+        # 把任意一块挪到最上面 / 最下面，不再是「谁固定在下方」。
+        self._ceng_shun = self._du_ceng_shun()
+        # 下面这两个老标记跟着排列算出来，别处（分栏高度、标题收起那些）照旧用
+        self._liebiao_zai_xia = self._ceng_shun[-1] == "lie"
+        self._bianji_huan_zhou = self._ceng_shun[-1] == "bian"
         # 左右大分栏（画面列 / 右边那一套）你亲手拖过没有：拖过就听你的，
         # 不再自动按画面比例贴合画面列的宽度
         self._zuoyou_duoguo = str(
@@ -14519,11 +14748,23 @@ class VideoWorkDialog(QtWidgets.QDialog):
         self._huamian_puman = str(
             self._weizhi_peizhi.value(JIEMIAN_PUMAN_JIAN, "0")
         ) in ("1", "true", "True")
+        # 视频列靠左还是靠右（右键「布局」里能对调）。跟右栏是同一条左右分栏里的
+        # 两块，换的只是先后顺序 —— 不换顶层窗口，mpv 不受影响。
+        self._shipin_zai_you = str(
+            self._weizhi_peizhi.value(JIEMIAN_SHIPIN_YOU, "0")
+        ) in ("1", "true", "True")
+        # 田字布局：下方那一格分左右两半（左=时间轴 / 右=字幕编辑区），
+        # 中间竖线随便拖；右栏只剩最上面那一块
+        self._tianzi = str(
+            self._weizhi_peizhi.value(JIEMIAN_TIANZI, "0")
+        ) in ("1", "true", "True")
         # 四层布局（只看框选区域）：视频 / 字幕列表 / 字幕编辑区 / 时间轴
         # 竖着摞。只在这次打开里有效，不记进配置（下次开头仍是左右布局）
         self._si_ceng_kai = False
         self._si_ceng_chi = None
         self._si_ceng_mang = False      # 正在切换四层布局（防重入）
+        # 田字里「只看框选区域」：只放大画面那一格，田字四块一块都不动
+        self._kan_qu_tianzi = False
         # 标签页里面的分栏：那一页藏着的时候摆不准，先记着，等它露出来再摆
         self._ye_bili = {}
 
@@ -14759,7 +15000,8 @@ class VideoWorkDialog(QtWidgets.QDialog):
         # 平时它在下头，贯穿整个宽度
         self.you_kuang = QtWidgets.QSplitter(Qt.Vertical)
         self.you_kuang.setHandleWidth(9)
-        self.you_kuang.setChildrenCollapsible(False)
+        # 允许拖到 0：校对轴的时候把用不上的那几块直接挤没，手一拖就收
+        self.you_kuang.setChildrenCollapsible(True)
         self.you_kuang.addWidget(self._jian_canshu_mianban())
         self.you_kuang.setStretchFactor(0, 1)
         self.you_kuang.setStretchFactor(1, 0)
@@ -14769,30 +15011,89 @@ class VideoWorkDialog(QtWidgets.QDialog):
         # 时间轴）左边缘就跟着往右缩。
         self.zuo_you = QtWidgets.QSplitter(Qt.Horizontal)
         self.zuo_you.setHandleWidth(9)
-        self.zuo_you.setChildrenCollapsible(False)
-        self.zuo_you.addWidget(self._yulan)
-        self.zuo_you.addWidget(self.you_kuang)
-        self.zuo_you.setStretchFactor(0, 1)
-        self.zuo_you.setStretchFactor(1, 0)
+        # 允许拖到 0：画面列可以直接挤没（校对轴只要下面那块）
+        self.zuo_you.setChildrenCollapsible(True)
+        # 视频靠左还是靠右按上次记的来（右键「布局」里能对调）
+        if self._shipin_zai_you:
+            self.zuo_you.addWidget(self.you_kuang)
+            self.zuo_you.addWidget(self._yulan)
+            self.zuo_you.setStretchFactor(0, 0)
+            self.zuo_you.setStretchFactor(1, 1)
+        else:
+            self.zuo_you.addWidget(self._yulan)
+            self.zuo_you.addWidget(self.you_kuang)
+            self.zuo_you.setStretchFactor(0, 1)
+            self.zuo_you.setStretchFactor(1, 0)
 
         # 上下大分栏：上面是「画面列 + 右栏」，下面那一格放时间轴（或字幕列表）。
         # 底下那条分栏拖到最底 = 下面那一格收没 -> 「画面铺满整列」（时间轴挪进
         # 右栏、只占右半屏）；再拖上来 = 「画面回到上栏、时间轴贯穿整个宽度」。
         self.shang_xia = ShangXiaFenlan(Qt.Vertical)
         self.shang_xia.setHandleWidth(9)
-        self.shang_xia.setChildrenCollapsible(False)
+        # 允许拖到 0：画面那一栏可以直接挤没
+        self.shang_xia.setChildrenCollapsible(True)
         self.shang_xia.addWidget(self.zuo_you)
         self.xia_kuang = QtWidgets.QFrame()
         self.xia_kuang_bu = QtWidgets.QVBoxLayout(self.xia_kuang)
         self.xia_kuang_bu.setContentsMargins(0, 0, 0, 0)
         self.xia_kuang_bu.setSpacing(0)
+        # 下方那一格内部再分左右两半：田字布局时左放时间轴、右放字幕编辑区，
+        # 中间那条竖线随便拖（见 _bai_weizhi / _sai_xiakou）。平时只有左半有
+        # 东西，右半宽度收到 0，看着跟以前一样是一条横贯的格子。
+        self.di_fenlan = QtWidgets.QSplitter(Qt.Horizontal)
+        self.di_fenlan.setHandleWidth(9)
+        self.di_fenlan.setChildrenCollapsible(True)
+        self.di_zuo = QtWidgets.QFrame()
+        self.di_zuo_bu = QtWidgets.QVBoxLayout(self.di_zuo)
+        self.di_zuo_bu.setContentsMargins(0, 0, 0, 0)
+        self.di_zuo_bu.setSpacing(0)
+        self.di_you = QtWidgets.QFrame()
+        self.di_you_bu = QtWidgets.QVBoxLayout(self.di_you)
+        self.di_you_bu.setContentsMargins(0, 0, 0, 0)
+        self.di_you_bu.setSpacing(0)
+        self.di_fenlan.addWidget(self.di_zuo)
+        self.di_fenlan.addWidget(self.di_you)
+        self.di_fenlan.splitterMoved.connect(self._di_dong_le)
+        self.xia_kuang_bu.addWidget(self.di_fenlan, 1)
         self.shang_xia.addWidget(self.xia_kuang)
         self.shang_xia.setStretchFactor(0, 1)
         self.shang_xia.setStretchFactor(1, 0)
+        # 把视频拉到底（下面那一格收没）= 画面铺满整列：时间轴塌缩进右栏，
+        # 右栏变成「字幕列表 / 字幕编辑区 / 时间轴」三行。再拖上来就还原。
+        # （右键「布局」里那条 _qiehuan_puman 是同一个开关的手动版）
         self.shang_xia.zui_di_le.connect(self._shangxia_dao_di)
+
+        # 田字布局用的四宫格：四条分界线各管各的（见 SiXiangGe）
+        # 平时它不挂在界面上，田字一开才进去占满
+        self.tianzi_ge = SiXiangGe()
+        self.tianzi_ge.bian_le.connect(self._tianzi_ge_dong_le)
+
+        # 分栏拖到多小 / 多窄都随你：不这么写死的话，Qt 拿"里面零件算出来的
+        # 最小尺寸"当底线，拖到那儿就再也拖不动了（就是"布局被锁死"的来源）
+        for kuang in (
+            self.shang_xia,
+            self.zuo_you,
+            self.you_kuang,
+            self.xia_kuang,
+            self.di_fenlan,
+            self.di_zuo,
+            self.di_you,
+            self._yulan,
+        ):
+            kuang.setMinimumSize(1, 1)
+        self.bianji_mianban.setMinimumSize(1, 1)
+        for w in (
+            getattr(self.bianji_mianban, "lie_biao_kuang", None),
+            getattr(self.bianji_mianban, "bianji_kuang", None),
+        ):
+            if w is not None:
+                w.setMinimumSize(1, 1)
 
         # 时间轴整块先建出来（摆在哪由 _bai_weizhi 定）
         self._jian_shijianzhou_mianban()
+        # 时间轴整块也不许有"最小尺寸"这条底线：田字里它跟画面同列，
+        # 左列拉宽拉窄都得跟着走
+        self.shijianzhou_kuang.setMinimumSize(1, 1)
 
         # 「时间轴」和「字幕列表」按上次记住的位置摆好（默认时间轴在下方），
         # 再给这两块挂上右键菜单，随时能对调
@@ -14804,31 +15105,42 @@ class VideoWorkDialog(QtWidgets.QDialog):
         # 分栏比例等窗口真正显示出来再定，不然尺寸还没算好
         QtCore.QTimer.singleShot(0, self._shezhi_chushi_bili)
         self._shuaxin_anniu()
+        # 上次藏起来的那几块，这次开窗也按原样收着（视频那块等片子载入后再说）
+        QtCore.QTimer.singleShot(0, self._ying_ceng_cang)
 
     def _shezhi_chushi_bili(self):
         try:
-            # 下面那一格装的是谁，就按谁给高度：时间轴矮，字幕列表要高些
+            # 下面那一格装的是谁，就按谁给高度：时间轴矮，列表 / 编辑区要高些
             xia_gao = (
-                ZIMU_LIEBIAO_GAO
-                if self._liebiao_zai_xia
-                else SHIJIANZHOU_GAO + 44
+                SHIJIANZHOU_GAO + 44
+                if self._ceng_shun[-1] == "zhou"
+                else ZIMU_LIEBIAO_GAO
             )
             if self._huamian_puman:
                 # 画面铺满整列：下面那一格收没，时间轴在右栏下方
                 self.shang_xia.setSizes([560, 0])
                 self.you_kuang.setSizes([430, xia_gao])
+            elif self._tianzi_youxiao():
+                # 田字：上排「画面 | 一块」，下排「两块」—— 下排给够高度
+                self.shang_xia.setSizes([560, xia_gao])
+                self.you_kuang.setSizes([560, 0])
             else:
                 # 画面在上栏，下面那一格贯穿整个宽度
                 self.shang_xia.setSizes([560, xia_gao])
                 self.you_kuang.setSizes([560, 0])
             # 左边画面列 / 右边那一套的初始宽度（之后按画面比例自己贴）
-            self.zuo_you.setSizes([700, 520])
-            if self._liebiao_zai_xia:
-                # 列表在下面时，时间轴缩进「字幕编辑」页上方，给它够用的高度
-                self.bianji_mianban.setSizes([SHIJIANZHOU_GAO + 44, 220])
+            self.zuo_you.setSizes([520, 700] if self._shipin_zai_you else [700, 520])
+            # 右栏里那两层的初始高度：时间轴那层矮一点，列表 / 编辑区给高
+            gao = [
+                SHIJIANZHOU_GAO + 44 if k == "zhou" else 220
+                for k in self._ceng_shun[:2]
+            ]
+            self.bianji_mianban.setSizes(gao)
         except Exception:  # noqa
             pass
         self._huan_jiemian_bili()       # 上次拖过的分栏位置盖回来
+        # 田字布局：下方左右两半按记着的比例（这时候宽度才定下来）
+        self._huan_tianzi_bili()
         # 上面刚把比例定死，画面列可能还是宽的（或者一开始就开了视频）：
         # 等这一步的尺寸落到控件上，再按画面比例把画面列调一遍
         QtCore.QTimer.singleShot(0, self._he_huamian_gao)
@@ -14840,16 +15152,37 @@ class VideoWorkDialog(QtWidgets.QDialog):
         """下方那一格现在归谁管：铺满整列时它在右栏里头，平时它是窗口最下面那条"""
         return self.you_kuang if self._huamian_puman else self.shang_xia
 
-    def _sai_xiakou(self, w):
-        """把「时间轴块」或「字幕列表块」塞进下方那一格"""
-        mubiao = self.you_kuang if self._huamian_puman else self.xia_kuang
-        if w.parentWidget() is mubiao:
-            return                      # 已经在这一格里了，别重复塞
+    def _sai_xiakou(self, w, wei="zuo"):
+        """把某一块塞进下方那一格（wei="zuo" 左半，wei="you" 右半）
+
+        田字时下方那一格就是窗口最下面那排（左 = 最后一块、右 = 第二块），
+        平时只往左半塞，右半宽度收成 0。
+        """
         if self._huamian_puman:
             # 画面铺满整列：窗口最下面那一格收没了，改塞进右栏下方
+            if w.parentWidget() is self.you_kuang:
+                return
             self.you_kuang.insertWidget(1, w)
-        else:
-            self.xia_kuang_bu.addWidget(w, 1)
+            return
+        mubiao = self.di_you if wei == "you" else self.di_zuo
+        if w.parentWidget() is mubiao:
+            return                      # 已经在这一格里了，别重复塞
+        bu = self.di_you_bu if wei == "you" else self.di_zuo_bu
+        bu.addWidget(w, 1)
+
+    def _di_dong_le(self, _wei=0, _hao=0):
+        """拖下排中间那条竖线：把左右比例记下来（只动下排两块）"""
+        if not self._tianzi_youxiao():
+            return
+        try:
+            chi = list(self.di_fenlan.sizes())
+            if len(chi) == 2 and sum(chi) > 0:
+                self._weizhi_peizhi.setValue(
+                    JIEMIAN_TIANZI_BILI,
+                    "%d,%d" % (max(0, chi[0]), max(0, chi[1])),
+                )
+        except Exception:      # noqa
+            pass
 
     def _shangxia_dao_di(self, dao_di):
         """底下那条分栏拖到头了：铺满整列 / 回到上栏 来回切
@@ -14872,9 +15205,9 @@ class VideoWorkDialog(QtWidgets.QDialog):
             you = self.you_kuang.sizes()
             if len(you) >= 2:
                 chushi = (
-                    ZIMU_LIEBIAO_GAO
-                    if self._liebiao_zai_xia
-                    else SHIJIANZHOU_GAO + 44
+                    SHIJIANZHOU_GAO + 44
+                    if self._ceng_shun[-1] == "zhou"
+                    else ZIMU_LIEBIAO_GAO
                 )
                 self.you_kuang.setSizes([max(120, sum(you) - chushi), chushi])
         else:
@@ -14887,37 +15220,527 @@ class VideoWorkDialog(QtWidgets.QDialog):
             else "画面回到上栏（时间轴贯穿整个宽度）"
         )
 
+    def _qiehuan_puman(self):
+        """右键「布局」：画面铺满整列 / 回到上栏 对调
+
+        以前这条是「把底下那条分栏拖到最底」自动切的 —— 拖一下整个界面就重排，
+        看着就是被挤爆。现在改成菜单里点，拖分栏只改分栏本身。
+        """
+        if not self._huamian_puman and getattr(self, "_tianzi", False):
+            self._tianzi = False        # 铺满时四块摞一列，田字先关掉
+            try:
+                self._weizhi_peizhi.setValue(JIEMIAN_TIANZI, "0")
+            except Exception:      # noqa
+                pass
+        self._shangxia_dao_di(not self._huamian_puman)
+
     # --------------------------------------------------------------
     # 「时间轴」和「字幕列表」对调位置
     # --------------------------------------------------------------
-    def _bai_weizhi(self, chi_cun=True):
-        """按当前模式把「时间轴块」和「字幕列表块」摆到各自该在的位置
+    # --------------------------------------------------------------
+    # 三块区域（时间轴 / 字幕编辑区 / 字幕列表）的排列
+    # --------------------------------------------------------------
+    def _tianzi_youxiao(self):
+        """田字这一套这会儿算不算数
 
-        两块都是整块搬（各自带的工具栏 / 标题一起走）。Qt 搬控件只换父级，
+        两个条件：开了田字、没在「画面铺满整列」、没在四层布局。
+        （画面藏起来也照旧算 —— 那一格收成 0，剩下的三块位置不动，省得
+        一藏一显整个界面重排。）
+        """
+        if not getattr(self, "_tianzi", False):
+            return False
+        if self._huamian_puman:
+            return False
+        if getattr(self, "_si_ceng_kai", False):
+            return False            # 四层布局里三块都摞右栏，没画面那一排可挂
+        return True
+
+    def _du_xialan_gao(self):
+        """田字里时间轴那块的高度（记着的；没记过给 190）"""
+        try:
+            zhi = int(str(self._weizhi_peizhi.value(JIEMIAN_TIANZI_XIA_GAO, "")).strip())
+            if zhi > 0:
+                return zhi
+        except Exception:      # noqa
+            pass
+        return 190
+
+    def _xialan_an(self):
+        """（旧版田字那套握把已经不用了，留着占位，别删类）"""
+        self._xialan_qi = None
+
+    def _xialan_tuo(self, wei_yi):
+        """（旧版田字那套握把已经不用了：下排的上边界归整条横线管）"""
+        return
+
+    def _xialan_song(self):
+        self._xialan_qi = None
+
+    def _huan_tianzi_bili(self, _chong=False):
+        """田字四条线的位置：按记着的比例放回去（四条线全独立，各管各的）"""
+        if not self._tianzi_youxiao():
+            return
+        ge = self.tianzi_ge
+        W, H = ge.width(), ge.height()
+        if W <= 20 or H <= 20:
+            # 刚搬进来还没量出尺寸：等这一轮布局落定再放
+            if not _chong:
+                QtCore.QTimer.singleShot(
+                    0, lambda: self._huan_tianzi_bili(True)
+                )
+            return
+        zhi = str(self._weizhi_peizhi.value(JIEMIAN_TIANZI_XIAN, "") or "")
+        si = [int(x) for x in zhi.split(",")] if zhi else []
+        if len(si) == 4 and min(si) > 0:
+            ge.shezhi_xian(
+                int(W * si[0] / 1000.0),
+                int(W * si[1] / 1000.0),
+                int(H * si[2] / 1000.0),
+                int(H * si[3] / 1000.0),
+            )
+        else:
+            # 没记过：标准四宫格均分
+            ge.shezhi_xian(W // 2, W // 2, H // 2, H // 2)
+
+    def _tianzi_ge_dong_le(self, _na):
+        """在四宫格里拖完一条线：把四条线的比例记下来"""
+        if not self._tianzi_youxiao():
+            return
+        bi = getattr(self.tianzi_ge, "bi", None)
+        if not bi:
+            return
+        try:
+            self._weizhi_peizhi.setValue(
+                JIEMIAN_TIANZI_XIAN,
+                "%d,%d,%d,%d"
+                % tuple(max(0, min(1000, int(round(x * 1000)))) for x in bi),
+            )
+        except Exception:      # noqa
+            pass
+
+    def _ying_tianzi(self):
+        """田字那套的显 / 藏
+
+        田字=四块真·四宫格：左右两列，每列自己一条横线。
+        拖某列的横线只压那一列两块，另一列一点不动；
+        拖中间那条竖线分两列宽窄。下排那条横贯的格子田字里不用。
+        画面列里原来那套「时间轴挂画面底下」的握把 / 格子彻底不用，一直收着。
+        """
+        self.shipin_xia_gang.setVisible(False)
+        self.shipin_xia_qu.setVisible(False)
+        if self.shipin_xia_qu.height():
+            self.shipin_xia_qu.setFixedHeight(0)
+        tianzi = self._tianzi_youxiao()
+        self.xia_kuang.setVisible(not tianzi)
+        if tianzi:
+            self.shang_xia.setSizes([1, 0])
+        # 非田字：下排不做左右分栏，时间轴横贯整宽，右边必须跟上面那排对齐。
+        # 手柄得连宽度一起收掉（宽度 9 的手柄就算右侧那块是 0 宽，也会一直
+        # 占在右边，让时间轴短一截），并且禁用，免得被拖出来把时间轴挤窄。
+        self.di_fenlan.setHandleWidth(9 if tianzi else 0)
+        for i in range(1, self.di_fenlan.count()):
+            shou = self.di_fenlan.handle(i)
+            if shou is not None:
+                shou.setEnabled(bool(tianzi))
+        if not tianzi:
+            self.di_fenlan.setSizes([1, 0])
+
+    def _qiehuan_tianzi(self):
+        """田字布局开关：四块排成两排，两排各一条竖线（上下沿整条横线对齐）"""
+        self._tianzi = not self._tianzi
+        # 田字关了，田字里那份「只看框选区域」跟着收掉，画面回整幅
+        if (
+            not self._tianzi
+            and not self._si_ceng_kai
+            and getattr(self, "_kan_qu_tianzi", False)
+        ):
+            self._kan_qu_tianzi = False
+            self.huamian.shezhi_kan_qu(None)
+        try:
+            self._weizhi_peizhi.setValue(
+                JIEMIAN_TIANZI, "1" if self._tianzi else "0"
+            )
+        except Exception:      # noqa
+            pass
+        if self._si_ceng_kai:
+            # 四层布局里三块都摞在右栏，田字先记着：等退出四层再照它摆
+            self.shezhi_mianban.zhuangtai_shezhi(
+                "田字布局：退出四层布局后生效"
+                if self._tianzi
+                else "田字布局已关：退出四层布局后生效"
+            )
+            return
+        if self._tianzi:
+            self._bai_weizhi()
+        else:
+            # 关田字：田字里那几块的分栏尺寸全是 0（四宫格把它们盖住了），
+            # 照搬回去就会「只剩画面、别的都得手动拖出来」。所以按默认重排。
+            self._bai_weizhi(chi_cun=False)
+            QtCore.QTimer.singleShot(0, self._shezhi_chushi_bili)
+        self.shezhi_mianban.zhuangtai_shezhi(
+            "田字布局：上排画面 | 字幕列表，下排时间轴 | 字幕编辑区"
+            if self._tianzi
+            else "回到默认布局"
+        )
+
+    def kan_qu_tianzi_kai(self):
+        """田字里现在是不是「只看框选区域」"""
+        return bool(getattr(self, "_kan_qu_tianzi", False))
+
+    def _qiehuan_kan_qu_tianzi(self):
+        """田字里只看框选区域：画面那一格放大框内，四块的位置一个都不动
+
+        跟「四层布局」是两回事：那个要重排整个界面，这个只改画面显示
+        （mpv 裁掉框外），田字照旧四块、四条线随便拖。
+        """
+        if self._si_ceng_kai:
+            self.shezhi_mianban.zhuangtai_shezhi(
+                "四层布局开着，先把它关掉再用田字的只看框选区域"
+            )
+            return
+        kai = not bool(getattr(self, "_kan_qu_tianzi", False))
+        qu = self.huamian.quyu()
+        if kai and not qu:
+            self.shezhi_mianban.zhuangtai_shezhi(
+                "先在画面上拖一个框（框选区域），再点「只看框选区域」"
+            )
+            return
+        self._kan_qu_tianzi = kai
+        self.huamian.shezhi_kan_qu(qu if kai else None)
+        self.shezhi_mianban.zhuangtai_shezhi(
+            "只看框选区域：画面只显示框内那块（字幕 / 遮罩坐标不变）"
+            if kai
+            else "画面恢复整幅显示"
+        )
+
+    def _bai_weizhi(self, chi_cun=True):
+        """按 _ceng_shun 把三块摆好：最后一块进「下方那一格」，前两块摞右栏
+
+        三块都是整块搬（各自带的工具栏 / 标题一起走）。Qt 搬控件只换父级，
         对象本身不动，所以信号连接、选中状态、字体缓存这些全都还在。
         chi_cun=True 时先把两处的尺寸记下来、搬完原样放回去 —— 就是换个位置，
         大小一点都不跟着变。
         """
         ce = self.bianji_mianban             # 「字幕编辑」页里那个上下分栏
-        lie = ce.lie_biao_kuang              # 字幕列表整块（标题 + 那张表）
-        zhou = self.shijianzhou_kuang        # 时间轴整块（含打开/保存/缩放那排）
+        kuai = {
+            "lie": ce.lie_biao_kuang,        # 字幕列表整块（标题 + 那张表）
+            "bian": getattr(ce, "bianji_kuang", None),   # 字幕编辑区
+            "zhou": self.shijianzhou_kuang,  # 时间轴整块（含打开/保存/缩放那排）
+        }
+        if kuai["bian"] is None:
+            return
+        shun = list(self._ceng_shun)
+        tianzi = self._tianzi_youxiao()
         xia = self._xia_fenlan()             # 下方那一格归谁管
         xia_chi = xia.sizes() if chi_cun else None
         ce_chi = ce.sizes() if chi_cun else None
-        if self._liebiao_zai_xia:
-            # 做字幕的摆法（照 AEG）：列表铺在下方，时间轴收进「字幕编辑」页上边
-            self._sai_xiakou(lie)
-            ce.insertWidget(0, zhou)
+        if tianzi:
+            self._bai_tianzi(kuai[shun[0]], kuai[shun[1]], kuai[shun[-1]])
         else:
-            # 打轴 / 调轴的摆法（照 ACRtime）：时间轴在下方，列表回「字幕编辑」页上边
-            self._sai_xiakou(zhou)
-            ce.insertWidget(0, lie)
+            self._che_tianzi()
+            self._sai_xiakou(kuai[shun[-1]])
+            ce.insertWidget(0, kuai[shun[0]])
+            ce.insertWidget(1, kuai[shun[1]])
+            # 平时下排只有左半有东西：右半收成 0，别再留着田字时的比例
+            self.di_fenlan.setSizes([1, 0])
         if chi_cun:
             if xia_chi and len(xia.sizes()) == len(xia_chi):
                 xia.setSizes(xia_chi)
-            ce.setSizes(ce_chi)
+            if ce_chi and len(ce.sizes()) == len(ce_chi):
+                ce.setSizes(ce_chi)
+        # 田字那一套的显 / 藏 + 那两条竖线的位置
+        self._ying_tianzi()
+        if tianzi:
+            self._huan_tianzi_bili()
         # 列表铺在下方时，把「字幕列表 + 条数」那行收掉（照 AEG 顶格显示）
-        ce.shezhi_liebiao_dingge(self._liebiao_zai_xia)
+        ce.shezhi_liebiao_dingge((not tianzi) and shun[-1] == "lie")
+        # 搬完位置照旧按「藏起来」的状态显 / 藏（搬控件会让它变隐藏）
+        self._ying_ceng_cang()
+
+    def _bai_tianzi(self, shang_you, xia_you, xia_zuo):
+        """田字：四块进四宫格，四条分界线各管各的
+
+        视频在左时：A=画面 B=上排那块(列表) C=时间轴 D=编辑区
+        视频在右时：A=上排那块 B=画面 C=编辑区 D=时间轴（整排跟着翻）
+
+        拖哪条线只动它挨着的两块，另外两块一点不碰。画面列（_yulan）
+        换个父级没风险：mpv 是 vo=libmpv 自己取帧再画，不挂窗口 id。
+        """
+        if not getattr(self, "_tianzi_qian_zuoyou", None):
+            chi0 = list(self.zuo_you.sizes())
+            if sum(max(0, x) for x in chi0) > 0:
+                self._tianzi_qian_zuoyou = chi0
+        # 右栏整块拆掉（田字里用不上，四块各拿各的）
+        if self.you_kuang.parentWidget() is self.zuo_you:
+            self.you_kuang.setParent(None)
+        if self._shipin_zai_you:
+            a, b, c, d = shang_you, self._yulan, xia_you, xia_zuo
+        else:
+            a, b, c, d = self._yulan, shang_you, xia_zuo, xia_you
+        ge = self.tianzi_ge
+        ge.shezhi_kuai(a, b, c, d)
+        # 四宫格占满左右分栏（田字里它就是全部）
+        for i in range(self.zuo_you.count() - 1, -1, -1):
+            w = self.zuo_you.widget(i)
+            if w is not None and w is not ge:
+                w.setParent(None)
+        if self.zuo_you.widget(0) is not ge:
+            self.zuo_you.insertWidget(0, ge)
+        self.zuo_you.setHandleWidth(0)
+        self.zuo_you.setStretchFactor(0, 1)
+        ge.show()
+        # 下排那条横贯的格子田字里不用了：四块都在四宫格里
+        self.xia_kuang.hide()
+
+    def _che_tianzi(self):
+        """退出田字：四宫格拆空，画面 / 右栏搬回左右分栏"""
+        zy = getattr(self, "zuo_you", None)
+        if zy is None:
+            return
+        ge = self.tianzi_ge
+        for w in ge.blk:
+            if w is not None:
+                w.setParent(None)
+        ge.blk = [None, None, None, None]
+        for i in range(zy.count() - 1, -1, -1):
+            w = zy.widget(i)
+            if w is not None and w is not self._yulan and w is not self.you_kuang:
+                w.setParent(None)
+        if self.you_kuang.parentWidget() is not zy:
+            zy.insertWidget(0 if self._shipin_zai_you else 1, self.you_kuang)
+        if self._yulan.parentWidget() is not zy:
+            zy.insertWidget(1 if self._shipin_zai_you else 0, self._yulan)
+        zy.setHandleWidth(9)
+        zy.setStretchFactor(0, 0 if self._shipin_zai_you else 1)
+        zy.setStretchFactor(1, 1 if self._shipin_zai_you else 0)
+        self.you_kuang.show()
+        chi = getattr(self, "_tianzi_qian_zuoyou", None)
+        if chi and sum(max(0, x) for x in chi) > 0:
+            self._tianzi_qian_zuoyou = None
+            QtCore.QTimer.singleShot(
+                0, lambda k=zy, d=list(chi): k.setSizes(d)
+            )
+        self.xia_kuang.show()
+
+    # --------------------------------------------------------------
+    # 四块区域各自的「藏起来」开关（视频 / 字幕列表 / 字幕编辑区 / 时间轴）
+    # --------------------------------------------------------------
+    def _ceng_kuang(self, ming):
+        """这块区域对应的控件；对应不上（还没建出来 / 没有这一块）就给 None
+
+        「视频区域」藏的是画面这一整列：画布、字幕条、底下那排播放按钮和
+        打开/保存字幕的工具栏一起收走 —— 校对轴的时候这一列都是多余的。
+        """
+        if ming == "shipin":
+            return getattr(self, "_yulan", None)
+        if ming == "liebiao":
+            return getattr(
+                getattr(self, "bianji_mianban", None), "lie_biao_kuang", None
+            )
+        if ming == "bianji":
+            return getattr(
+                getattr(self, "bianji_mianban", None), "bianji_kuang", None
+            )
+        if ming == "zhou":
+            return getattr(self, "shijianzhou_kuang", None)
+        return None
+
+    def _du_ceng_cang(self):
+        """从 gongzuotai.ini 读四块区域各藏没藏（没记录的算没藏）"""
+        ji = {}
+        for ming, _biao, jian in CENG_CANG_JIAN:
+            try:
+                zhi = str(self._weizhi_peizhi.value(jian, "") or "").strip().lower()
+            except Exception:      # noqa
+                zhi = ""
+            ji[ming] = zhi in ("1", "true", "yes", "on")
+        return ji
+
+    def _ying_ceng_cang(self):
+        """照记下的状态，把四块区域藏 / 显出来
+
+        视频那块有个例外：mpv 的渲染上下文还没建好时先别藏 —— 控件没显示
+        过，makeCurrent 就建不起上下文，mpv 会自己另开一个窗口去画。等片子
+        载入、上下文建好之后（_qidong_duqu 末尾）再藏。
+        """
+        for ming, _biao, _jian in CENG_CANG_JIAN:
+            w = self._ceng_kuang(ming)
+            if w is None:
+                continue
+            cang = bool(self._ceng_cang.get(ming, False))
+            if cang and ming == "shipin":
+                lujing = str(getattr(self, "lujing", "") or "")
+                huan = getattr(getattr(self, "huamian", None), "_render", None)
+                if lujing and huan is None:
+                    w.show()    # 上下文还没建好，先留着，等 _qidong_duqu 收尾再藏
+                    continue
+            w.setVisible(not cang)
+        self._shou_huamian_lan(self._ceng_cang.get("shipin", False))
+        if not self._ceng_cang.get("shipin"):
+            try:    # 显回来时让它立刻重画一帧（藏着的时候没画，画面可能是旧的）
+                self.huamian.update()
+            except Exception:      # noqa
+                pass
+
+    def _shou_huamian_lan(self, cang):
+        """画面那一栏跟着整列收放
+
+        四层布局里画面占着上栏，整列一藏，分栏里那块自然就占 0 了，不用再挤
+        高度；这儿只管把藏之前的分栏比例记下来，显回来照着放回去。
+        """
+        if not getattr(self, "_si_ceng_kai", False):
+            return
+        try:
+            zong = self.zuo_you.height()
+            if zong <= 0:
+                return
+            if cang:
+                chi = list(self.zuo_you.sizes())
+                if len(chi) == 2 and chi[0] > 0 and chi[1] > 0:
+                    self._huamian_lan_chi = chi
+            else:
+                chi = getattr(self, "_huamian_lan_chi", None)
+                self._huamian_lan_chi = None
+                if chi and len(chi) == 2 and sum(chi) > 0:
+                    he = float(sum(chi))
+                    self.zuo_you.setSizes(
+                        [
+                            max(80, int(zong * chi[0] / he)),
+                            max(80, int(zong * chi[1] / he)),
+                        ]
+                    )
+        except Exception:      # noqa
+            pass
+
+    def _qiehuan_ceng_cang(self, ming):
+        """菜单点一下：这块区域藏 / 显对调，并记进 gongzuotai.ini"""
+        if ming not in self._ceng_cang:
+            return
+        self._ceng_cang[ming] = not self._ceng_cang[ming]
+        for m, _biao, jian in CENG_CANG_JIAN:
+            if m != ming:
+                continue
+            try:
+                self._weizhi_peizhi.setValue(jian, 1 if self._ceng_cang[ming] else 0)
+            except Exception:      # noqa
+                pass
+            break
+        # 菜单这会儿还开着（exec_ 的嵌套事件循环里），别在里头搬布局：
+        # 等菜单关掉、回到主事件循环再动
+        QtCore.QTimer.singleShot(0, self._ying_ceng_cang)
+        if ming == "shipin":
+            # 田字时时间轴挂在画面列底下：画面列一藏一显，时间轴得跟着搬家
+            if getattr(self, "_tianzi", False):
+                QtCore.QTimer.singleShot(0, self._bai_weizhi)
+            if not self._ceng_cang[ming]:
+                QtCore.QTimer.singleShot(0, self._he_huamian_gao)
+
+    def _ceng_bei_cang(self, w):
+        """这个控件是不是被用户藏起来了（四层布局重排时要照它的意思）"""
+        for ming, _biao, _jian in CENG_CANG_JIAN:
+            if self._ceng_kuang(ming) is w:
+                return bool(self._ceng_cang.get(ming, False))
+        return False
+
+    def _ceng_tian_caidan(self, caidan):
+        """往右键菜单里挂一个「布局」子菜单，区域显隐和上下排列都在里头
+
+        子菜单分两段：
+            四块区域的藏 / 显（勾上 = 这块藏起来）
+            「时间轴 / 字幕编辑区 / 字幕列表」各自排最上面 / 最下面
+        返回 {action: 区域名 或 ("paixu", 块, 上/下)}，点完拿它对账。
+        """
+        zi = caidan.addMenu("布局")
+        ji = {}
+        for ming, biao, _jian in CENG_CANG_JIAN:
+            a = zi.addAction(biao)
+            a.setCheckable(True)
+            a.setChecked(bool(self._ceng_cang.get(ming, False)))
+            a.setEnabled(self._ceng_kuang(ming) is not None)
+            ji[a] = ming
+        # 三块的上下位置（视频那块不掺和，它永远在最上面）
+        kuang_ming = {"zhou": "zhou", "bian": "bianji", "lie": "liebiao"}
+        zi.addSeparator()
+        for wei, biao in (("shang", "排最上面"), ("xia", "排最下面")):
+            zai = self._ceng_shun[0 if wei == "shang" else -1]
+            for ming, kuai_biao in (
+                ("zhou", "时间轴"),
+                ("bian", "字幕编辑区"),
+                ("lie", "字幕列表"),
+            ):
+                a = zi.addAction(f"{kuai_biao}{biao}")
+                a.setCheckable(True)
+                a.setChecked(zai == ming)
+                a.setEnabled(self._ceng_kuang(kuang_ming[ming]) is not None)
+                ji[a] = ("paixu", ming, wei)
+        # 两两互换：点一下这两块就对调，第三块不动
+        zi.addSeparator()
+        for a_kuai, b_kuai in (("zhou", "lie"), ("zhou", "bian"), ("lie", "bian")):
+            a = zi.addAction(
+                f"{self.KUAI_BIAOTI[a_kuai]}和{self.KUAI_BIAOTI[b_kuai]}互换"
+            )
+            a.setEnabled(
+                self._ceng_kuang(kuang_ming[a_kuai]) is not None
+                and self._ceng_kuang(kuang_ming[b_kuai]) is not None
+            )
+            ji[a] = ("huan", a_kuai, b_kuai)
+        # 视频那一列在左还是在右（跟右栏对调）
+        zi.addSeparator()
+        a_shipin = zi.addAction("视频和右侧面板互换（靠左 / 靠右）")
+        a_shipin.setCheckable(True)
+        a_shipin.setChecked(bool(self._shipin_zai_you))
+        a_shipin.setEnabled(
+            self._yulan is not None
+            and self.you_kuang is not None
+            and self._duli_chuang is None
+        )
+        ji[a_shipin] = "shipin_huan"
+        # 画面铺满整列（时间轴收进右栏）—— 以前靠拖分栏到底，容易误触
+        zi.addSeparator()
+        a_puman = zi.addAction("画面铺满整列（时间轴收进右栏）")
+        a_puman.setCheckable(True)
+        a_puman.setChecked(bool(self._huamian_puman))
+        a_puman.setEnabled(self._duli_chuang is None)
+        ji[a_puman] = "puman"
+        # 田字布局：四块排成两排，两排各一条竖线
+        zi.addSeparator()
+        a_tianzi = zi.addAction("田字布局（两排，各一条竖线）")
+        a_tianzi.setCheckable(True)
+        a_tianzi.setChecked(bool(getattr(self, "_tianzi", False)))
+        a_tianzi.setEnabled(not self._huamian_puman)
+        ji[a_tianzi] = "tianzi"
+        return ji
+
+    def _ceng_chuli_caidan(self, dian_le, ji):
+        """菜单关掉之后：点中的是那几项之一就照着办"""
+        for a, zhi in ji.items():
+            if dian_le is not a:
+                continue
+            if zhi == "shipin_huan":
+                self._qiehuan_shipin_zuoyou()
+            elif zhi == "puman":
+                self._qiehuan_puman()
+            elif zhi == "tianzi":
+                self._qiehuan_tianzi()
+            elif isinstance(zhi, tuple):
+                if zhi[0] == "huan":
+                    self._jiaohuan_kuai(zhi[1], zhi[2])
+                else:
+                    _biao, ming, wei = zhi
+                    self._shezhi_paixu(ming, wei)
+            else:
+                self._qiehuan_ceng_cang(zhi)
+            return
+
+    def _tan_kongbai_caidan(self, dian):
+        """窗口空白处右键：只放「布局」子菜单
+
+        四块全藏起来之后，画面那块没得点了 —— 靠这儿收回来。
+        """
+        cai = QtWidgets.QMenu(self)
+        ji = self._ceng_tian_caidan(cai)
+        dian_le = cai.exec_(self.mapToGlobal(dian))
+        self._ceng_chuli_caidan(dian_le, ji)
 
     # --------------------------------------------------------------
     # 四层布局：视频（只看框选区域）/ 字幕列表 / 字幕编辑区 / 时间轴
@@ -14976,6 +15799,8 @@ class VideoWorkDialog(QtWidgets.QDialog):
             list(self.you_kuang.sizes()),
         )
         self._si_ceng_kai = True
+        # 田字开着时右栏会被摘到一边，四层要用它：先把四块归回原位
+        self._bai_weizhi(chi_cun=False)
         # ① 左右分栏 -> 上下分栏：画面在上，其余在下
         self.zuo_you.setOrientation(Qt.Vertical)
         # ② 选项卡收起来
@@ -14993,10 +15818,10 @@ class VideoWorkDialog(QtWidgets.QDialog):
         QtCore.QTimer.singleShot(0, self._huan_si_ceng_bili)
         self.shezhi_mianban.zhuangtai_shezhi(
             "四层布局：上=框选区域，往下依次是 "
-            + ("时间轴 / 字幕编辑区 / 字幕列表"
-               if self._liebiao_zai_xia
-               else "字幕列表 / 字幕编辑区 / 时间轴")
+            + " / ".join(self.KUAI_BIAOTI[k] for k in self._ceng_shun)
         )
+        # 摆完再照「藏起来」的状态收一遍（刚挂上去的那几块默认都是显的）
+        QtCore.QTimer.singleShot(0, self._ying_ceng_cang)
 
     def _bai_si_ceng(self, chong_zhi=False):
         """四层布局里那三块（第 2 / 3 / 4 层）按「谁在下面」摆好
@@ -15005,28 +15830,31 @@ class VideoWorkDialog(QtWidgets.QDialog):
         直接收起来 —— 这样每两层之间那条分割线都是它们自己的，拖哪条就只改
         那两层，不会连带把上面的画面一起挤掉。
         第 2 层 / 第 4 层按右键菜单里「谁放在下方」来换：
-            时间轴放下方 -> 字幕列表 / 字幕编辑区 / 时间轴
-            字幕列表放下方 -> 时间轴 / 字幕编辑区 / 字幕列表
+            按 _ceng_shun 从上到下摞（右键菜单里能把任意一块挪到最上面 / 最下面）
         """
         ce = self.bianji_mianban
-        lie = ce.lie_biao_kuang
-        bian = getattr(ce, "bianji_kuang", None)
-        zhou = self.shijianzhou_kuang
+        kuai = {
+            "lie": ce.lie_biao_kuang,
+            "bian": getattr(ce, "bianji_kuang", None),
+            "zhou": self.shijianzhou_kuang,
+        }
         # QSplitter 没有 removeWidget：先都摘下来（换父级就摘掉了），再按顺序挂
-        for w in (lie, bian, zhou):
+        for w in kuai.values():
             if w is not None:
                 w.setParent(None)
-        ceng = [zhou, bian, lie] if self._liebiao_zai_xia else [lie, bian, zhou]
+        ceng = [kuai[k] for k in self._ceng_shun if kuai.get(k) is not None]
         for w in ceng:
             if w is not None:
                 self.you_kuang.addWidget(w)
         for i in (1, 2, 3):
             self.you_kuang.setStretchFactor(i, 1)
         # 列表铺在最下面时把它那行标题收掉（照 AEG 顶格显示）
-        ce.shezhi_liebiao_dingge(self._liebiao_zai_xia)
+        ce.shezhi_liebiao_dingge(self._ceng_shun[-1] == "lie")
         for w in ceng:
             if w is not None:
-                w.show()        # setParent(None) 会让它变隐藏，挂回来得显出来
+                # setParent(None) 会让它变隐藏，挂回来得显出来；
+                # 被用户「隐藏」掉的那块除外，别又给它显出来
+                w.setVisible(not self._ceng_bei_cang(w))
         # 第三第四层之间那条分割线归竖分栏自己管，最下面那一格整个收起来
         self.xia_kuang.hide()
         if chong_zhi:
@@ -15046,7 +15874,11 @@ class VideoWorkDialog(QtWidgets.QDialog):
             return
         self._cun_si_ceng_bili()        # 先把这次拖成的高度记下来，下次进来接着用
         self._si_ceng_kai = False
-        self.huamian.shezhi_kan_qu(None)     # 画面恢复整幅
+        # 画面：田字那份「只看框选区域」还开着就接着裁，否则恢复整幅
+        if getattr(self, "_kan_qu_tianzi", False):
+            self.huamian.shezhi_kan_qu(self.huamian.quyu())
+        else:
+            self.huamian.shezhi_kan_qu(None)
         ce = self.bianji_mianban
         bian = getattr(ce, "bianji_kuang", None)
         lie = ce.lie_biao_kuang
@@ -15076,6 +15908,7 @@ class VideoWorkDialog(QtWidgets.QDialog):
             pass
         QtCore.QTimer.singleShot(0, self.huamian.update)
         self.shezhi_mianban.zhuangtai_shezhi("回到左右布局（画面整幅显示）")
+        QtCore.QTimer.singleShot(0, self._ying_ceng_cang)
 
     def _cun_si_ceng_bili(self):
         """记住四层布局里两处分栏拖成的高度（退出四层 / 关窗口时存）"""
@@ -15100,18 +15933,189 @@ class VideoWorkDialog(QtWidgets.QDialog):
             return
         for kuang, zhi in ((self.zuo_you, duan[0]), (self.you_kuang, duan[1])):
             da = self._wenben_bili(zhi)
-            if da and len(da) == len(kuang.sizes()):
-                kuang.setSizes(da)
+            if not da or len(da) != len(kuang.sizes()):
+                continue
+            if kuang is self.you_kuang:
+                # 收起来的选项卡那一层是 0，后面三层都得有肉：有一层记成 0
+                # （之前拖到底 / 记错了）就整组不还原，按默认来，否则一进来
+                # 就是「字幕编辑区不见了」
+                if len(da) >= 4 and min(da[1:]) <= 8:
+                    continue
+            elif min(da) <= 0:
+                continue
+            kuang.setSizes(da)
+        # 兜底：恢复完三层里有谁几乎没高度（别的路数把它挤成 0 的），按默认重排
+        try:
+            gao = list(self.you_kuang.sizes())
+            if len(gao) >= 4 and min(gao[1:]) < 8:
+                zong = max(400, self.height() - 40)
+                xia = max(300, int(zong * 0.58))
+                self.zuo_you.setSizes(
+                    [max(160, int(zong * 0.42)), max(200, int(zong * 0.58))]
+                )
+                self.you_kuang.setSizes([
+                    0,
+                    max(110, int(xia * 0.34)),
+                    max(110, int(xia * 0.42)),
+                    max(80, int(xia * 0.24)),
+                ])
+        except Exception:  # noqa
+            pass
 
-    def _qiehuan_weizhi(self):
-        """把「时间轴」和「字幕列表」换个位置，并把这次的选择记下来"""
-        self._liebiao_zai_xia = not self._liebiao_zai_xia
-        self._weizhi_peizhi.setValue(
-            WEIZHI_PEIZHI_JIAN,
-            "liebiao" if self._liebiao_zai_xia else "shijianzhou",
+    KUAI_BIAOTI = {"zhou": "时间轴", "bian": "字幕编辑区", "lie": "字幕列表"}
+
+    def _du_ceng_shun(self):
+        """读三块区域从上到下的排列
+
+        新配置里就是一段 "lie,bian,zhou"；没有就按老配置那两项推算：
+        「谁放在下方」+「编辑区和时间轴换没换」。
+        """
+        mo = ["lie", "bian", "zhou"]        # 打轴的摆法：列表 / 编辑区 / 时间轴
+        try:
+            zhi = str(self._weizhi_peizhi.value(JIEMIAN_CENG_SHUN, "") or "")
+            shun = [x.strip() for x in zhi.split(",") if x.strip()]
+            if len(shun) == 3 and set(shun) == set(self.KUAI_BIAOTI):
+                return shun
+        except Exception:      # noqa
+            pass
+        try:
+            xia = "lie" if str(
+                self._weizhi_peizhi.value(WEIZHI_PEIZHI_JIAN, "shijianzhou")
+            ) == "liebiao" else "zhou"
+            huan = str(
+                self._weizhi_peizhi.value(JIEMIAN_BIANJI_HUAN, "0")
+            ) in ("1", "true", "True")
+        except Exception:      # noqa
+            return mo
+        if huan:
+            return ["lie", "zhou", "bian"] if xia == "lie" else ["zhou", "lie", "bian"]
+        return ["zhou", "bian", "lie"] if xia == "lie" else mo
+
+    def _cun_ceng_shun(self):
+        """把三块的排列记进 gongzuotai.ini"""
+        try:
+            self._weizhi_peizhi.setValue(
+                JIEMIAN_CENG_SHUN, ",".join(self._ceng_shun)
+            )
+        except Exception:      # noqa
+            pass
+
+    def _shezhi_paixu(self, ming, wei):
+        """把某一块挪到最上面 / 最下面（另外两块的先后保持原样）
+
+        重新摆的时候不重算高度：先把两处分栏现在的尺寸记下来，摆完原样放回
+        去 —— 就是换个位置，大小不跟着跳。
+        """
+        if ming not in self.KUAI_BIAOTI:
+            return
+        shun = [x for x in self._ceng_shun if x != ming]
+        if wei == "shang":
+            shun.insert(0, ming)
+        else:
+            shun.append(ming)
+        if shun == self._ceng_shun:
+            return
+        self._ceng_shun = shun
+        self._liebiao_zai_xia = shun[-1] == "lie"
+        self._bianji_huan_zhou = shun[-1] == "bian"
+        self._cun_ceng_shun()
+        self._chong_bai()
+        self.shezhi_mianban.zhuangtai_shezhi(
+            "从上到下：" + " / ".join(self.KUAI_BIAOTI[k] for k in shun)
         )
+
+    def _jiaohuan_kuai(self, a, b):
+        """把两块区域的对调一下，第三块留在原来的位置上
+
+        跟「排最上面 / 最下面」是一个路子，只是换法不同：它俩在队列里
+        直接换个位，第三块的先后不跟着动。
+        """
+        if a not in self.KUAI_BIAOTI or b not in self.KUAI_BIAOTI or a == b:
+            return
+        shun = list(self._ceng_shun)
+        i, j = shun.index(a), shun.index(b)
+        shun[i], shun[j] = shun[j], shun[i]
+        if shun == self._ceng_shun:
+            return
+        self._ceng_shun = shun
+        self._liebiao_zai_xia = shun[-1] == "lie"
+        self._bianji_huan_zhou = shun[-1] == "bian"
+        self._cun_ceng_shun()
+        self._chong_bai()
+        self.shezhi_mianban.zhuangtai_shezhi(
+            "从上到下：" + " / ".join(self.KUAI_BIAOTI[k] for k in shun)
+        )
+
+    def _qiehuan_shipin_zuoyou(self):
+        """视频整列和右栏左右对调，并把这次的选择记下来
+
+        视频控件和右栏本来就是同一条左右分栏里的两块，换的只是先后顺序 ——
+        它的父级一直是这条分栏，没经过顶层窗口，OpenGL 上下文不变，
+        mpv 照旧画在那块画布上，不需要重开内核，也就不会黑屏。
+        """
+        self._shipin_zai_you = not self._shipin_zai_you
+        try:
+            self._weizhi_peizhi.setValue(
+                JIEMIAN_SHIPIN_YOU, "1" if self._shipin_zai_you else "0"
+            )
+        except Exception:      # noqa
+            pass
+        if self._duli_chuang is not None:
+            # 画面在独立窗口里：位置记下就行，搬回来时照着摆
+            self.shezhi_mianban.zhuangtai_shezhi(
+                "视频靠右（画面搬回主窗口后生效）"
+                if self._shipin_zai_you
+                else "视频靠左（画面搬回主窗口后生效）"
+            )
+            return
+        if self._tianzi_youxiao():
+            # 田字里左右那条分栏装的是「画面 | 上排那一块」，整块重摆
+            self._bai_weizhi()
+        else:
+            self._bai_zuoyou()
+        self.shezhi_mianban.zhuangtai_shezhi(
+            "视频挪到右边" if self._shipin_zai_you else "视频挪回左边"
+        )
+
+    def _bai_zuoyou(self, chi_cun=True):
+        """把「视频整列」和「右栏」按记着的左右次序摆进左右分栏
+
+        chi_cun=True 时先把现在的宽度记下来，摆完按「跟着块走」放回去
+        （视频原来多宽，挪到哪边还是多宽）。
+        """
+        kuang = getattr(self, "zuo_you", None)
+        if kuang is None or getattr(self, "_yulan", None) is None:
+            return
+        chi = list(kuang.sizes()) if chi_cun else None
+        if self._shipin_zai_you:
+            a, b = self.you_kuang, self._yulan
+        else:
+            a, b = self._yulan, self.you_kuang
+        dang = [kuang.widget(i) for i in range(kuang.count())]
+        if dang == [a, b]:
+            return
+        # 搬的当口先别让它画：跟「画面搬去独立窗口」一个道理，别在半路上
+        # 去建渲染上下文（搬完再显，上下文还是原来那个）
+        self._yulan.hide()
+        for w in (a, b):
+            w.setParent(None)
+        kuang.addWidget(a)
+        kuang.addWidget(b)
+        kuang.setStretchFactor(0, 0 if self._shipin_zai_you else 1)
+        kuang.setStretchFactor(1, 1 if self._shipin_zai_you else 0)
+        if chi and len(chi) == 2 and sum(chi) > 0:
+            # 宽度跟着块走：视频原来占多少，挪过去还占多少
+            kuang.setSizes(chi[::-1] if self._shipin_zai_you else chi)
+        self._yulan.show()
+        self.huamian.update()      # 换位置不重画的话，停着的时候可能一片黑
+        QtCore.QTimer.singleShot(0, self._ying_ceng_cang)
+
+    def _chong_bai(self):
+        """按当前排列把界面重摆一遍，分栏尺寸照旧原样盖回去
+
+        重摆不重算高度：换的只是位置，大小一点不跟着跳。
+        """
         if self._si_ceng_kai:
-            # 四层布局里换的就是第 2 层和第 4 层那两块（高度照现在这份不变）
             chi = (list(self.zuo_you.sizes()), list(self.you_kuang.sizes()))
             self._bai_si_ceng()
 
@@ -15122,18 +16126,8 @@ class VideoWorkDialog(QtWidgets.QDialog):
                         kuang.setSizes(da)
 
             QtCore.QTimer.singleShot(0, _fang_chi)
-            self.shezhi_mianban.zhuangtai_shezhi(
-                "四层布局：字幕列表挪到最下面（第 2 层换成时间轴）"
-                if self._liebiao_zai_xia
-                else "四层布局：时间轴挪到最下面（第 2 层换成字幕列表）"
-            )
-            return
-        self._bai_weizhi()
-        self.shezhi_mianban.zhuangtai_shezhi(
-            "字幕列表挪到右下（时间轴收进「字幕编辑」页）"
-            if self._liebiao_zai_xia
-            else "时间轴挪到右下（字幕列表回到「字幕编辑」页）"
-        )
+        else:
+            self._bai_weizhi()
 
     # --------------------------------------------------------------
     # 界面记忆：窗口位置 / 标签页 / 各处分栏 / 时间轴缩放
@@ -15170,12 +16164,18 @@ class VideoWorkDialog(QtWidgets.QDialog):
         ).split(";")
         if len(duan) != 5:
             return
-        bai = "liebiao" if self._liebiao_zai_xia else "shijianzhou"
+        bai = "-".join(self._ceng_shun)     # 三块的排列，跟上次不一样就按默认
         if duan[0] != bai:
             return              # 摆法跟上次不一样，那套尺寸对不上，按默认来
-        for kuang, zhi in ((self.zuo_you, duan[1]), (self._xia_fenlan(), duan[2])):
+        tianzi = self._tianzi_youxiao()
+        for kuang, zhi in (
+            (None if tianzi else self.zuo_you, duan[1]),   # 田字时这条线另有比例
+            (None if tianzi else self._xia_fenlan(), duan[2]),
+        ):
+            if kuang is None:
+                continue
             da = self._wenben_bili(zhi)
-            if da and len(kuang.sizes()) == len(da):
+            if da and min(da) > 0 and len(kuang.sizes()) == len(da):
                 kuang.setSizes(da)
         dang_qian = self.you_tabs.currentIndex()
         for ye, kuang, zhi in (
@@ -15183,7 +16183,7 @@ class VideoWorkDialog(QtWidgets.QDialog):
             (1, self.bianji_mianban, duan[3]),
         ):
             da = self._wenben_bili(zhi)
-            if not da:
+            if not da or min(da) <= 0:
                 continue
             if ye == dang_qian:
                 # 等这一轮布局落定再摆，不然页面尺寸还是 0，摆不准
@@ -15201,6 +16201,18 @@ class VideoWorkDialog(QtWidgets.QDialog):
         """你亲手拖过左右大分栏：记一笔，以后不再自动贴合画面比例"""
         if getattr(self, "_si_ceng_kai", False):
             return              # 四层布局时它变成上下分栏了，别把这笔记成"左右拖过"
+        if self._tianzi_youxiao():
+            # 田字里这条竖线分的是「画面 | 上排那一块」，跟平时的左右不同，
+            # 单独记（别把平时的左右比例冲掉，也别记成"左右拖过"）
+            try:
+                chi = list(self.zuo_you.sizes())
+                if len(chi) == 2:
+                    self._weizhi_peizhi.setValue(
+                        JIEMIAN_TIANZI_SHANG, "%d,%d" % (chi[0], chi[1])
+                    )
+            except Exception:      # noqa
+                pass
+            return
         self._zuoyou_duoguo = True
 
     def _cun_jiemian_buju(self):
@@ -15213,13 +16225,19 @@ class VideoWorkDialog(QtWidgets.QDialog):
             pei.setValue(
                 JIEMIAN_PUMAN_JIAN, "1" if self._huamian_puman else "0"
             )
+            pei.setValue(
+                JIEMIAN_SHIPIN_YOU, "1" if self._shipin_zai_you else "0"
+            )
             # 记数值框上的倍数：没打开过视频时时间轴内部倍数还是 1，
             # 直接记它会把默认的 ×15 弄丢
             pei.setValue(
                 JIEMIAN_SUOFANG_JIAN,
                 float(self.shijianzhou_suofang.value()),
             )
-            bai = "liebiao" if self._liebiao_zai_xia else "shijianzhou"
+            bai = "-".join(self._ceng_shun)
+            # 田字里那几块都塞进四宫格了，分栏尺寸全是 0：记下来会把下次
+            # 开机后的布局记成「只剩画面」，所以这几项一律不记（写 "-"）
+            tianzi = self._tianzi_youxiao()
             pei.setValue(
                 JIEMIAN_BILI_JIAN,
                 ";".join((
@@ -15227,10 +16245,14 @@ class VideoWorkDialog(QtWidgets.QDialog):
                     # 左右大分栏只在你亲手拖过时才记：没拖过的话那个宽度是按
                     # 画面比例算出来的，下次开视频它自己会重算
                     self._bili_wenben(self.zuo_you.sizes())
-                    if self._zuoyou_duoguo
+                    if self._zuoyou_duoguo and not tianzi
                     else "-",
-                    self._bili_wenben(self._xia_fenlan().sizes()),
-                    self._bili_wenben(self.bianji_mianban.sizes()),
+                    "-"
+                    if tianzi
+                    else self._bili_wenben(self._xia_fenlan().sizes()),
+                    "-"
+                    if tianzi
+                    else self._bili_wenben(self.bianji_mianban.sizes()),
                     self._bili_wenben(self.tiqu_ce.sizes()),
                 )),
             )
@@ -15311,8 +16333,9 @@ class VideoWorkDialog(QtWidgets.QDialog):
             w.customContextMenuRequested.connect(
                 lambda pos, x=w: self._tan_liebiao_caidan(x, pos)
             )
-        self.shijianzhou.tian_weizhi = self._tian_weizhi_caidan
-        self.shijianzhou.dian_weizhi = self._caidan_dian_weizhi
+        # 时间轴右键里也能把四块区域藏 / 显、把三块上下换（画面收起来之后靠它点回来）
+        self.shijianzhou.tian_ceng = self._ceng_tian_caidan
+        self.shijianzhou.dian_ceng = self._ceng_chuli_caidan
         # 右键菜单里算「播放头之前 / 之后」时问这里要播放头（毫秒）
         self.shijianzhou.bofangtou_qu = lambda: int(self._bofang_ms)
         self.shijianzhou_kuang.setContextMenuPolicy(Qt.CustomContextMenu)
@@ -15390,21 +16413,12 @@ class VideoWorkDialog(QtWidgets.QDialog):
         # 列表显示哪几列（开始/结束时间、字秒、样式、说话人、文本 可勾掉）
         caidan.addAction("隐藏项目", self.bianji_mianban._kai_yincang_kuang)
         caidan.addSeparator()
-        zhou, lie = self._tian_weizhi_caidan(caidan)
+        # 四块区域藏 / 显 + 三块区域上下换，都放这儿一份：
+        # 画面收起来之后还得有个地方能点回来
+        ji_ceng = self._ceng_tian_caidan(caidan)
         dian = caidan.exec_(QtGui.QCursor.pos())
         self._youjian_mu = None          # 菜单关了，之后只认列表里选中的
-        self._caidan_dian_weizhi(dian, zhou, lie)
-
-    def _caidan_dian_weizhi(self, dian, zhou, lie):
-        """点了菜单里的「谁放在下方」才翻位置
-
-        必须确认点中的是这两项中的一项：菜单里还有别的项（批量加「」那些），
-        不排除的话，点它们也会走到这儿来，位置就跟着乱翻。
-        """
-        if dian is None or (dian is not zhou and dian is not lie):
-            return
-        if bool(dian is lie) != self._liebiao_zai_xia:
-            self._qiehuan_weizhi()
+        self._ceng_chuli_caidan(dian, ji_ceng)
 
     def _zimu_zuobiao_mu(self):
         """画面右键「复制字幕坐标」该拿哪几条的坐标
@@ -15492,6 +16506,19 @@ class VideoWorkDialog(QtWidgets.QDialog):
         a_si_ceng.setEnabled(
             self._duli_chuang is None and bool(self.huamian.quyu())
         )
+        # 田字布局里只看框选区域：只放大画面那一格，四块的位置一个都不动
+        kai_tianzi_qu = bool(getattr(self, "_kan_qu_tianzi", False))
+        a_kan_tianzi = cai.addAction("只看框选区域（田字布局，不重排）")
+        a_kan_tianzi.setCheckable(True)
+        a_kan_tianzi.setChecked(kai_tianzi_qu)
+        a_kan_tianzi.setEnabled(
+            self._duli_chuang is None
+            and not self._si_ceng_kai
+            and (
+                kai_tianzi_qu
+                or (self._tianzi_youxiao() and bool(self.huamian.quyu()))
+            )
+        )
         # 选区那条虚线框：不想一直看见就藏起来（区域本身还留着，提取 / 四层照旧）
         a_cang_kuang = cai.addAction("隐藏选区框")
         a_cang_kuang.setCheckable(True)
@@ -15499,6 +16526,9 @@ class VideoWorkDialog(QtWidgets.QDialog):
         a_cang_kuang.setEnabled(
             self._duli_chuang is None and bool(self.huamian.quyu())
         )
+        cai.addSeparator()
+        # 四块区域各自藏 / 显：校对轴的时候把用不上的先收走，画面能铺开
+        ji_ceng = self._ceng_tian_caidan(cai)
         cai.addSeparator()
         a_bz = cai.addAction("标准模式（双击画面 = 选中的字幕搬到那儿）")
         a_bz.setCheckable(True)
@@ -15521,6 +16551,9 @@ class VideoWorkDialog(QtWidgets.QDialog):
             # 菜单这会儿还开着（exec_ 的嵌套事件循环里），别在里头搬画面：
             # 等菜单关掉、回到主事件循环再切
             QtCore.QTimer.singleShot(0, self.qiehuan_si_ceng)
+        elif dian_le is a_kan_tianzi:
+            # 只改 mpv 那一块的裁剪，不搬控件；也等菜单关掉再做
+            QtCore.QTimer.singleShot(0, self._qiehuan_kan_qu_tianzi)
         elif dian_le is a_cang_kuang:
             # 勾上 = 隐藏选区框（勾选状态是"隐藏"，所以取反给画面）
             kai = not a_cang_kuang.isChecked()
@@ -15533,6 +16566,9 @@ class VideoWorkDialog(QtWidgets.QDialog):
             self._qiehuan_shu_biao_mo("biaozhun")
         elif dian_le is a_tf:
             self._qiehuan_shu_biao_mo("tuofang")
+        else:
+            # 四块区域那四项：点中的那块藏 / 显对调
+            self._ceng_chuli_caidan(dian_le, ji_ceng)
 
     def _kaishi_hua_zhemo(self):
         """进「画字幕遮罩」状态：在画面上拖个矩形，把 \\clip 写进选中那条字幕
@@ -16471,7 +17507,9 @@ class VideoWorkDialog(QtWidgets.QDialog):
         kuang.hide()      # 同上：搬的当口别让它建上下文
         if self.mpv is not None and self.mpv.h is not None and not self._zhengzai_guan:
             self.mpv.chongtou()
-        self.zuo_you.insertWidget(0, kuang)
+        self.zuo_you.insertWidget(
+            1 if self._shipin_zai_you else 0, kuang   # 视频靠右就插在后头
+        )
         chi = getattr(self, "_zuo_you_chi", None)
         if chi:
             self.zuo_you.setSizes(chi)      # 搬出去时怎么分的栏，搬回来还怎么分
@@ -16481,19 +17519,6 @@ class VideoWorkDialog(QtWidgets.QDialog):
         if self._zhengzai_guan:
             return
         self._deng_huamian_render(zt)
-
-    def _tian_weizhi_caidan(self, caidan):
-        """往菜单末尾加「谁放在下方」那两项，返回这两个 action"""
-        zhou = caidan.addAction("时间轴放在下方")
-        lie = caidan.addAction("字幕列表放在下方")
-        for a in (zhou, lie):
-            a.setCheckable(True)
-        zhou.setChecked(not self._liebiao_zai_xia)
-        lie.setChecked(self._liebiao_zai_xia)
-        zu = QtWidgets.QActionGroup(caidan)
-        zu.addAction(zhou)
-        zu.addAction(lie)
-        return zhou, lie
 
     def _jian_yulan_mianban(self):
         mianban = QtWidgets.QFrame()
@@ -16688,6 +17713,25 @@ class VideoWorkDialog(QtWidgets.QDialog):
 
         di_zhong.addWidget(xia_pai)
         bu.addWidget(di, 0)
+
+        # ---- 田字布局：时间轴挪到这一列底下时用的握把 + 格子 ----
+        # 平时两样都收起来（高度 0），看起来跟老样子一模一样
+        self.shipin_xia_gang = ShangXiaGang()
+        self.shipin_xia_gang.hide()
+        self.shipin_xia_gang.an_xia.connect(self._xialan_an)
+        self.shipin_xia_gang.tuo.connect(self._xialan_tuo)
+        self.shipin_xia_gang.song_kai.connect(self._xialan_song)
+        bu.addWidget(self.shipin_xia_gang, 0)
+
+        self.shipin_xia_qu = QtWidgets.QFrame()
+        self.shipin_xia_qu.setMinimumSize(1, 1)
+        self.shipin_xia_bu = QtWidgets.QVBoxLayout(self.shipin_xia_qu)
+        self.shipin_xia_bu.setContentsMargins(0, 0, 0, 0)
+        self.shipin_xia_bu.setSpacing(0)
+        self.shipin_xia_qu.setFixedHeight(0)
+        self.shipin_xia_qu.hide()
+        bu.addWidget(self.shipin_xia_qu, 0)
+        self._xialan_qi = None           # 按握把那一刻底下那块的高度
         return mianban
 
     def _jian_canshu_mianban(self):
@@ -16823,9 +17867,11 @@ class VideoWorkDialog(QtWidgets.QDialog):
             self.shezhi_mianban.shezhi_quyu(quyu)
 
     def _shoudao_quyu_bian(self, quyu):
-        """检测区域变了（面板里改 / 画面上拖完）：四层布局开着就跟着换裁剪"""
+        """检测区域变了（面板里改 / 画面上拖完）：四层 / 田字只看框选就跟着换裁剪"""
         self.huamian.shezhi_quyu(quyu)
         if self._si_ceng_kai:
+            self.huamian.shezhi_kan_qu(quyu)
+        elif getattr(self, "_kan_qu_tianzi", False):
             self.huamian.shezhi_kan_qu(quyu)
 
     def _huifu_quyu(self):
@@ -16858,6 +17904,8 @@ class VideoWorkDialog(QtWidgets.QDialog):
             return
         self.shezhi_mianban.shezhi_quyu((x, y, w, h), ji_lishi=False)
         self.huamian.shezhi_quyu((x, y, w, h))
+        if getattr(self, "_kan_qu_tianzi", False):
+            self.huamian.shezhi_kan_qu((x, y, w, h))
         self.shezhi_mianban.zhuangtai_shezhi(
             f"沿用上次的检测区域 ({x},{y}) {w}x{h}"
         )
@@ -17038,6 +18086,9 @@ class VideoWorkDialog(QtWidgets.QDialog):
         # 换视频了：退出框选、先把画面上的旧区域清掉
         self.huamian.tingzhi_kuang_xuan()
         self.huamian.shezhi_quyu(None)
+        if getattr(self, "_kan_qu_tianzi", False):
+            # 新片子还没套区域，先别拿上一部的裁剪尺寸往上套
+            self.huamian.shezhi_kan_qu(None)
         # 上次用的那块检测区域等 shezhi_video 之后才套 —— 它会把区域清成"全画面"
         self.shezhi_mianban.kuang_xuan_zhuangtai(False)
 
@@ -17244,6 +18295,7 @@ class VideoWorkDialog(QtWidgets.QDialog):
         self.huamian.qingkong_kuang()
         self.huamian.tingzhi_kuang_xuan()
         self.huamian.shezhi_kan_qu(None)   # 片子关了，裁剪跟着撤掉
+        self._kan_qu_tianzi = False        # 片子都关了，「只看框选区域」也归零
         # 换片子 / 关窗口：字幕块和画面下方那条都清掉
         self.zimu_mianban.qingkong()
         self._chexiao_qingkong()
@@ -17294,6 +18346,8 @@ class VideoWorkDialog(QtWidgets.QDialog):
             self.duqu = self.mpv      # 外面那些 if self.duqu is None 的判断照旧好使
             self._daowei_bao = False
             self.xianshi_dingshi.start()
+            # 渲染上下文这会儿建好了：上次要是把视频区域藏着，现在才真的能藏
+            QtCore.QTimer.singleShot(0, self._ying_ceng_cang)
         else:
             logger.error(f"视频工作台：播放内核载入失败 {self.lujing}")
 
@@ -17301,6 +18355,8 @@ class VideoWorkDialog(QtWidgets.QDialog):
         """把画面区该显示的尺寸告诉取帧线程（缩放由线程做，主线程只负责贴图）"""
         if self.duqu is None:
             return
+        if self._ceng_cang.get("shipin"):
+            return              # 画布收起来了：尺寸是 0，别把取帧线程带偏
         self.duqu.suo_dao = self.huamian.xianshi_chicun()
 
     def _he_huamian_gao(self):
@@ -17318,8 +18374,14 @@ class VideoWorkDialog(QtWidgets.QDialog):
             return              # 左右大分栏你自己拖过：听你的，不自动贴合
         if self._duli_chuang is not None:
             return              # 画面拆到独立窗口了：这一列的尺寸跟它不搭界
+        if self._ceng_cang.get("shipin"):
+            return              # 视频区域收起来了：这一列没内容，不用再贴合
         if getattr(self, "_si_ceng_kai", False):
             return              # 四层布局：画面占满整宽，没有左右分栏可收
+        if self._tianzi_youxiao():
+            # 田字：左边那一列里还摞着时间轴，按画面比例自动收宽会带着时间轴
+            # 一起变窄 —— 拖上下握把时看着就是"左边跟着动"，所以这儿不贴
+            return
         if getattr(self, "zuo_you", None) is None:
             return
         yuan = self.huamian.yuan_chicun()
@@ -17331,9 +18393,10 @@ class VideoWorkDialog(QtWidgets.QDialog):
         da_xiao = self.zuo_you.sizes()
         if len(da_xiao) < 2:
             return
-        if hua >= da_xiao[0]:
+        idx = 1 if self._shipin_zai_you else 0     # 视频那一列在第几格
+        if hua >= da_xiao[idx]:
             return                          # 贴合出来不比现在窄：不动
-        if self._he_sile == (hua, da_xiao[0]):
+        if self._he_sile == (hua, da_xiao[idx]):
             return                          # 这个宽度收不动也放不动，别白排
         self._he_dai = hua
         self._he_jishi.start(0)
@@ -17345,18 +18408,27 @@ class VideoWorkDialog(QtWidgets.QDialog):
         if not mubiao or getattr(self, "zuo_you", None) is None:
             return
         da_xiao = self.zuo_you.sizes()
-        if len(da_xiao) < 2 or da_xiao[0] == mubiao:
+        idx = 1 if self._shipin_zai_you else 0
+        if len(da_xiao) < 2 or da_xiao[idx] == mubiao:
             return
-        self.zuo_you.setSizes([mubiao, sum(da_xiao) - mubiao])
-        xian = self.zuo_you.sizes()[0]
+        qi = max(0, sum(da_xiao) - mubiao)
+        self.zuo_you.setSizes([qi, mubiao] if idx else [mubiao, qi])
+        xian = self.zuo_you.sizes()[idx]
         # 分栏没给这个宽度（被最小宽度顶住了）：记下来，别再反复试
-        self._he_sile = (mubiao, xian) if xian == da_xiao[0] else None
+        self._he_sile = (mubiao, xian) if xian == da_xiao[idx] else None
 
     def _qu_zhen_xianshi(self):
         """定时处理 mpv 事件及片尾检测；播放头由新帧回调更新。"""
         if self.mpv.h is None:
             return
         self.mpv.pai_shijian()
+        # 画布藏起来之后不画了，mpv 的「出了新帧」回调也就不会来 —— 播放头
+        # 改从这儿跟（不然一播画面没了、播放头也不动）
+        if self.zhengzai_bofang and self._ceng_cang.get("shipin"):
+            if not self._tuo_bt_zhong:
+                ms = self.mpv.shijian_ms()
+                self._shang_ci_tiaozheng_zhen = None
+                self._geng_xin_bofangtou(ms, _ms_zhen(ms, self.fps), hua=False)
         self._kan_deng_bofang()         # 「播当前块」：跳到位了才开播
         self._kan_bo_dao_kuaiwei()      # 「播当前块」：到终点线了收尾
         # 播到结尾：位置得真在尾巴上才算。刚按播放时要是从结尾跳回开头，
