@@ -8860,6 +8860,17 @@ class ShezhiMianban(QtWidgets.QWidget):
             return None
         return self._wen_yi_quyu(zhi)
 
+    def zuijin_quyu(self):
+        """最后一次框过的区域（画面右键「恢复框选区域」用）
+
+        优先拿区域历史第一条 —— 点「整图」会把 QUYU_ZUIHOU_JIAN 擦掉，
+        但历史那条不动，所以框过就总能找回来。历史是空的才退回 ini 里那条。
+        """
+        lishi = self._du_lishi_quyu()
+        if lishi:
+            return lishi[0]
+        return self.quyu_baocun()
+
     def _quan_hua(self):
         # 走 shezhi_quyu：标签、ini 里记的那条一起清掉（下次不会再自动套回来）
         self.shezhi_quyu(None, ji_lishi=False)

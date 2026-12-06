@@ -16526,6 +16526,16 @@ class VideoWorkDialog(QtWidgets.QDialog):
         a_cang_kuang.setEnabled(
             self._duli_chuang is None and bool(self.huamian.quyu())
         )
+        # 在画面上直接切「整图 / 框选区域」：省得切到硬字幕提取页去按那两个按钮
+        a_quan_hua = cai.addAction("恢复全画面（去掉框选）")
+        a_quan_hua.setEnabled(
+            self._duli_chuang is None and bool(self.huamian.quyu())
+        )
+        qu_jiu = self.shezhi_mianban.zuijin_quyu()
+        a_huifu_kuang = cai.addAction("恢复框选区域（上一次框的）")
+        a_huifu_kuang.setEnabled(
+            self._duli_chuang is None and bool(qu_jiu)
+        )
         cai.addSeparator()
         # 四块区域各自藏 / 显：校对轴的时候把用不上的先收走，画面能铺开
         ji_ceng = self._ceng_tian_caidan(cai)
@@ -16562,6 +16572,10 @@ class VideoWorkDialog(QtWidgets.QDialog):
                 self._weizhi_peizhi.setValue(JIEMIAN_CANG_KUANG, not kai)
             except Exception:      # noqa
                 pass
+        elif dian_le is a_quan_hua:
+            self._huifu_quan_hua()
+        elif dian_le is a_huifu_kuang:
+            self._huifu_kuang_xuan()
         elif dian_le is a_bz:
             self._qiehuan_shu_biao_mo("biaozhun")
         elif dian_le is a_tf:
@@ -17873,6 +17887,46 @@ class VideoWorkDialog(QtWidgets.QDialog):
             self.huamian.shezhi_kan_qu(quyu)
         elif getattr(self, "_kan_qu_tianzi", False):
             self.huamian.shezhi_kan_qu(quyu)
+
+    def _huifu_quan_hua(self):
+        """画面右键「恢复全画面」：等于「硬字幕提取」页上点「整图」
+
+        框选区域整个去掉（面板文字、ini 里那条一起清），画面显示整幅。
+        不用切标签页，在视频上右键就能点到。
+        """
+        self.shezhi_mianban.shezhi_quyu(None, ji_lishi=False)
+        self.shezhi_mianban.quyu_biangeng.emit(None)
+        self.shezhi_mianban.zhuangtai_shezhi("已恢复全画面（框选去掉）")
+
+    def _huifu_kuang_xuan(self):
+        """画面右键「恢复框选区域」：把上一次框过的区域重新套上
+
+        取的是区域历史第一条（点「整图」不会把历史擦掉），所以框过就总能找回来。
+        换过分辨率不一样的片子时钳到画面范围内，放不下就不动。
+        """
+        qu = self.shezhi_mianban.zuijin_quyu()
+        if not qu:
+            self.shezhi_mianban.zhuangtai_shezhi("还没框选过区域")
+            return
+        vw = int(self.zhen_kuan or 0)
+        vh = int(self.zhen_gao or 0)
+        x, y, w, h = (int(v) for v in qu)
+        if vw > 0 and vh > 0:
+            w = max(1, min(w, vw))
+            h = max(1, min(h, vh))
+            x = max(0, min(x, vw - w))
+            y = max(0, min(y, vh - h))
+            if w < 8 or h < 8:
+                self.shezhi_mianban.zhuangtai_shezhi(
+                    "上次那块区域放不进这部片子，先重新框一次"
+                )
+                return
+            qu = (x, y, w, h)
+        self.shezhi_mianban.shezhi_quyu(qu, ji_lishi=False)
+        self.shezhi_mianban.quyu_biangeng.emit(self.shezhi_mianban.quyu)
+        self.shezhi_mianban.zhuangtai_shezhi(
+            "已恢复上次的框选区域 (%d,%d) %dx%d" % qu
+        )
 
     def _huifu_quyu(self):
         """开视频后把上次用的检测区域套回面板和画面（尺寸对不上就当没有）
