@@ -1372,12 +1372,12 @@ Results have been saved to:
     <message>
         <location filename="../../views/labeling/utils/export.py" line="1465"/>
         <source>Upload</source>
-        <translation>上传</translation>
+        <translation>选择</translation>
     </message>
     <message>
         <location filename="../../views/labeling/utils/export.py" line="1477"/>
         <source>Hint: If you don&apos;t upload a specific classes file, all unique labels found in one of the annotations will be used for the export.</source>
-        <translation>提示：如果您不上传特定的标签文件，则将在一个注释中找到的所有唯一标签将被用于导出。</translation>
+        <translation>提示：如果您不导入特定的标签文件，则将在一个注释中找到的所有唯一标签将被用于导出。</translation>
     </message>
     <message>
         <location filename="../../views/labeling/utils/export.py" line="1518"/>
@@ -1617,6 +1617,11 @@ Results have been saved to:
 </context>
 <context>
     <name>LabelingWidget</name>
+    <message>
+        <location filename="../../views/labeling/utils/export.py" line="514"/>
+        <source>Please load an image folder before proceeding!</source>
+        <translation>请先打开图片文件夹后再操作！</translation>
+    </message>
     <message>
         <location filename="../../views/labeling/label_widget.py" line="167"/>
         <source>Flags</source>
@@ -2380,7 +2385,7 @@ Results have been saved to:
     <message>
         <location filename="../../views/labeling/label_widget.py" line="1012"/>
         <source>&amp;Upload Attributes File</source>
-        <translation>上传属性文件</translation>
+        <translation>导入属性文件</translation>
     </message>
     <message>
         <location filename="../../views/labeling/label_widget.py" line="1012"/>
@@ -2631,22 +2636,22 @@ Reset the label as {}.</source>
     <message>
         <location filename="../../views/labeling/label_widget.py" line="998"/>
         <source>&amp;Upload Image Flags File</source>
-        <translation>上传图像标记文件</translation>
+        <translation>导入图像标记文件</translation>
     </message>
     <message>
         <location filename="../../views/labeling/label_widget.py" line="998"/>
         <source>Upload Custom Image Flags File</source>
-        <translation>上传自定义图像标记文件</translation>
+        <translation>导入自定义图像标记文件</translation>
     </message>
     <message>
         <location filename="../../views/labeling/label_widget.py" line="1005"/>
         <source>&amp;Upload Label Flags File</source>
-        <translation>上传标签标记文件</translation>
+        <translation>导入标签标记文件</translation>
     </message>
     <message>
         <location filename="../../views/labeling/label_widget.py" line="1005"/>
         <source>Upload Custom Label Flags File</source>
-        <translation>上传自定义标签标记文件</translation>
+        <translation>导入自定义标签标记文件</translation>
     </message>
     <message>
         <location filename="../../views/labeling/label_widget.py" line="1051"/>
@@ -2799,6 +2804,16 @@ Reset the label as {}.</source>
         <translation>导出自定义 COCO 检测框标签</translation>
     </message>
     <message>
+        <location filename="../../views/labeling/label_widget.py" line="3184"/>
+        <source>&amp;Export COCO Detection + Instance Segmentation Annotations</source>
+        <translation>导出 COCO 检测框+实例分割标签</translation>
+    </message>
+    <message>
+        <location filename="../../views/labeling/label_widget.py" line="3190"/>
+        <source>Export Custom COCO Annotations with bbox and segmentation in the same annotation</source>
+        <translation>导出自定义 COCO 标签（同一实例同时写入检测框和分割掩膜）</translation>
+    </message>
+    <message>
         <location filename="../../views/labeling/label_widget.py" line="1082"/>
         <source>&amp;Export COCO Segmentation Annotations</source>
         <translation type="obsolete">导出 COCO 分割标签</translation>
@@ -2939,6 +2954,16 @@ Reset the label as {}.</source>
         <translation>导入自定义 COCO 关键点标签</translation>
     </message>
     <message>
+        <location filename="../../views/labeling/label_widget.py" line="1088"/>
+        <source>&amp;Upload COCO Detection + Instance Segmentation Annotations</source>
+        <translation>导入 COCO 检测框+实例分割标签</translation>
+    </message>
+    <message>
+        <location filename="../../views/labeling/label_widget.py" line="1088"/>
+        <source>Upload Custom COCO Annotations with bbox and segmentation in the same annotation</source>
+        <translation>导入自定义 COCO 标签（同一实例同时还原检测框和分割掩膜）</translation>
+    </message>
+    <message>
         <location filename="../../views/labeling/label_widget.py" line="1219"/>
         <source>&amp;Export COCO Keypoint Annotations</source>
         <translation>导出 COCO 关键点标签</translation>
@@ -3006,12 +3031,12 @@ Reset the label as {}.</source>
     <message>
         <location filename="../../views/labeling/label_widget.py" line="1079"/>
         <source>&amp;Upload COCO Instance Segmentation Annotations</source>
-        <translation>上传 COCO 实例分割标签</translation>
+        <translation>导入 COCO 实例分割标签</translation>
     </message>
     <message>
         <location filename="../../views/labeling/label_widget.py" line="1079"/>
         <source>Upload Custom COCO Instance Segmentation Annotations</source>
-        <translation>上传自定义 COCO 实例分割标签</translation>
+        <translation>导入自定义 COCO 实例分割标签</translation>
     </message>
     <message>
         <location filename="../../views/labeling/label_widget.py" line="1210"/>
@@ -3096,12 +3121,12 @@ Reset the label as {}.</source>
     <message>
         <location filename="../../views/labeling/label_widget.py" line="1019"/>
         <source>&amp;Upload Label Classes File</source>
-        <translation>上传标签类别文件</translation>
+        <translation>导入标签类别文件</translation>
     </message>
     <message>
         <location filename="../../views/labeling/label_widget.py" line="1019"/>
         <source>Upload Custom Label Classes File</source>
-        <translation>上传自定义标签类别文件</translation>
+        <translation>导入自定义标签类别文件</translation>
     </message>
     <message>
         <location filename="../../views/labeling/label_widget.py" line="1125"/>
@@ -3151,6 +3176,255 @@ This warning will only be shown once. Do you want to continue?</source>
         <translation>您即将在批量模式下编辑多个对象。此操作无法撤消。
 
 此警告仅显示一次。是否继续？</translation>
+    </message>
+    <message>
+        <location filename="../../views/labeling/utils/upload.py" line="0"/>
+        <source>Select a custom annotation file (Label.txt)</source>
+        <translation>选择一个自定义标签文件（Label.txt）</translation>
+    </message>
+    <message>
+        <location filename="../../views/labeling/utils/upload.py" line="0"/>
+        <source>Select a custom annotation file (ppocr_kie.json)</source>
+        <translation>选择一个自定义标签文件（ppocr_kie.json）</translation>
+    </message>
+    <message>
+        <location filename="../../views/labeling/utils/upload.py" line="0"/>
+        <source>Please select a specific kie file!</source>
+        <translation>请选择一个特定的 kie 文件！</translation>
+    </message>
+    <message>
+        <location filename="../../views/labeling/utils/upload.py" line="0"/>
+        <source>Warning</source>
+        <translation>警告</translation>
+    </message>
+    <message>
+        <location filename="../../views/labeling/utils/upload.py" line="0"/>
+        <source>Current annotation will be lost</source>
+        <translation>当前标注将会丢失！</translation>
+    </message>
+    <message>
+        <location filename="../../views/labeling/utils/upload.py" line="0"/>
+        <source>You are going to upload new annotations to this task. Continue?</source>
+        <translation>您将要导入新的标签到此任务。是否覆盖？</translation>
+    </message>
+    <message>
+        <location filename="../../views/labeling/utils/upload.py" line="0"/>
+        <source>Uploading...</source>
+        <translation>导入中...</translation>
+    </message>
+    <message>
+        <location filename="../../views/labeling/utils/upload.py" line="0"/>
+        <source>Cancel</source>
+        <translation>取消</translation>
+    </message>
+    <message>
+        <location filename="../../views/labeling/utils/upload.py" line="0"/>
+        <source>Progress</source>
+        <translation>进度</translation>
+    </message>
+    <message>
+        <location filename="../../views/labeling/utils/upload.py" line="0"/>
+        <source>Uploading annotations successfully!</source>
+        <translation>导入标签成功！</translation>
+    </message>
+    <message>
+        <location filename="../../views/labeling/utils/upload.py" line="0"/>
+        <source>Error occurred while uploading annotations!</source>
+        <translation>导入标签时发生错误！</translation>
+    </message>
+    <message>
+        <location filename="../../views/labeling/utils/upload.py" line="0"/>
+        <source>Select a specific OD file</source>
+        <translation>选择一个特定的 OD 文件</translation>
+    </message>
+    <message>
+        <location filename="../../views/labeling/utils/upload.py" line="0"/>
+        <source>Please select a specific OD file!</source>
+        <translation>请选择一个特定的 OD 文件！</translation>
+    </message>
+    <message>
+        <location filename="../../views/labeling/utils/upload.py" line="0"/>
+        <source>Select a specific classes file</source>
+        <translation>请选择一个具体的标签文件</translation>
+    </message>
+    <message>
+        <location filename="../../views/labeling/utils/upload.py" line="0"/>
+        <source>Please select a specific classes file!</source>
+        <translation>请选择一个具体的标签文件</translation>
+    </message>
+    <message>
+        <location filename="../../views/labeling/utils/upload.py" line="0"/>
+        <source>Select a specific gt file</source>
+        <translation>选择一个特定的 gt 文件</translation>
+    </message>
+    <message>
+        <location filename="../../views/labeling/utils/upload.py" line="0"/>
+        <source>Please select a specific gt file!</source>
+        <translation>请选择一个特定的 gt 文件！</translation>
+    </message>
+    <message>
+        <location filename="../../views/labeling/utils/upload.py" line="0"/>
+        <source>Select a specific color_map file</source>
+        <translation>选择一个特定的颜色映射表</translation>
+    </message>
+    <message>
+        <location filename="../../views/labeling/utils/upload.py" line="0"/>
+        <source>Please select a specific color_map file!</source>
+        <translation>请选择一个特定的颜色映射表</translation>
+    </message>
+    <message>
+        <location filename="../../views/labeling/utils/upload.py" line="0"/>
+        <source>Upload Options</source>
+        <translation>导入选项</translation>
+    </message>
+    <message>
+        <location filename="../../views/labeling/utils/upload.py" line="0"/>
+        <source>Select Upload Folder</source>
+        <translation>选择导入文件夹</translation>
+    </message>
+    <message>
+        <location filename="../../views/labeling/utils/upload.py" line="0"/>
+        <source>Browse</source>
+        <translation>浏览</translation>
+    </message>
+    <message>
+        <location filename="../../views/labeling/utils/upload.py" line="0"/>
+        <source>OK</source>
+        <translation>确认</translation>
+    </message>
+    <message>
+        <location filename="../../views/labeling/utils/upload.py" line="0"/>
+        <source>Select a custom coco annotation file</source>
+        <translation>请选择自定义的 coco 标签文件</translation>
+    </message>
+    <message>
+        <location filename="../../views/labeling/utils/upload.py" line="0"/>
+        <source>Please select a specific coco annotation file!</source>
+        <translation>请选择一个特定的 coco 标签文件！</translation>
+    </message>
+    <message>
+        <location filename="../../views/labeling/utils/upload.py" line="0"/>
+        <source>Select a specific yolo-pose config file</source>
+        <translation>选择一个特定的 YOLO-Pose 配置文件</translation>
+    </message>
+    <message>
+        <location filename="../../views/labeling/utils/upload.py" line="0"/>
+        <source>Please select a specific config file!</source>
+        <translation>请选择一个特定的配置文件</translation>
+    </message>
+    <message>
+        <location filename="../../views/labeling/utils/upload.py" line="0"/>
+        <source>Upload completed successfully!</source>
+        <translation>导入完成！</translation>
+    </message>
+    <message>
+        <location filename="../../views/labeling/utils/upload.py" line="0"/>
+        <source>Select a specific shape attributes file</source>
+        <translation>选择一个特定的对象属性文件</translation>
+    </message>
+    <message>
+        <location filename="../../views/labeling/utils/upload.py" line="0"/>
+        <source>Please select a specific shape attributes file!</source>
+        <translation>请选择一个特定的对象属性文件！</translation>
+    </message>
+    <message>
+        <location filename="../../views/labeling/utils/upload.py" line="0"/>
+        <source>Uploading shape attributes file successfully!</source>
+        <translation>导入对象属性文件成功！</translation>
+    </message>
+    <message>
+        <location filename="../../views/labeling/utils/upload.py" line="0"/>
+        <source>Error occurred while uploading shape attributes file!</source>
+        <translation>导入对象属性文件时发生错误！</translation>
+    </message>
+    <message>
+        <location filename="../../views/labeling/utils/upload.py" line="0"/>
+        <source>Select a specific flags file</source>
+        <translation>选择一个特定的标志文件</translation>
+    </message>
+    <message>
+        <location filename="../../views/labeling/utils/upload.py" line="0"/>
+        <source>Please select a specific flags file!</source>
+        <translation>请选择一个特定的标志文件！</translation>
+    </message>
+    <message>
+        <location filename="../../views/labeling/utils/upload.py" line="0"/>
+        <source>Uploading flags file successfully!</source>
+        <translation>导入标志文件成功！</translation>
+    </message>
+    <message>
+        <location filename="../../views/labeling/utils/upload.py" line="0"/>
+        <source>Error occurred while uploading flags file!</source>
+        <translation>导入标志文件时发生错误！</translation>
+    </message>
+    <message>
+        <location filename="../../views/labeling/utils/upload.py" line="0"/>
+        <source>Uploading annotations successfully!
+Results have been saved to:
+%s</source>
+        <translation>导入标签成功！
+结果已保存到：
+%s</translation>
+    </message>
+    <message>
+        <location filename="../../views/labeling/utils/upload.py" line="0"/>
+        <source>Select a custom vlm_r1_ovd annotation file</source>
+        <translation>选择自定义的 vlm_r1_ovd 标签文件</translation>
+    </message>
+    <message>
+        <location filename="../../views/labeling/utils/upload.py" line="0"/>
+        <source>Select a specific label classes file</source>
+        <translation>选择一个自定义标签类别文件</translation>
+    </message>
+    <message>
+        <location filename="../../views/labeling/utils/upload.py" line="0"/>
+        <source>No labels found in the file!</source>
+        <translation>文件中未找到标签！</translation>
+    </message>
+    <message>
+        <location filename="../../views/labeling/utils/upload.py" line="0"/>
+        <source>Current labels will be lost</source>
+        <translation>当前标签将会丢失</translation>
+    </message>
+    <message>
+        <location filename="../../views/labeling/utils/upload.py" line="0"/>
+        <source>You are going to upload new labels to this task. Continue?</source>
+        <translation>您将要为此任务导入新标签。是否继续？</translation>
+    </message>
+    <message>
+        <location filename="../../views/labeling/utils/upload.py" line="0"/>
+        <source>Successfully loaded {len(set(labels))} labels!</source>
+        <translation>成功加载 {len(set(labels))} 个标签！</translation>
+    </message>
+    <message>
+        <location filename="../../views/labeling/utils/upload.py" line="0"/>
+        <source>Error reading classes file: {str(e)}</source>
+        <translation>读取类别文件时出错：{str(e)}</translation>
+    </message>
+    <message>
+        <location filename="../../views/labeling/utils/upload.py" line="0"/>
+        <source>Please select a folder containing annotation files</source>
+        <translation>请选择包含标注文件的文件夹</translation>
+    </message>
+    <message>
+        <location filename="../../views/labeling/utils/upload.py" line="0"/>
+        <source>Category Settings</source>
+        <translation>类别设置</translation>
+    </message>
+    <message>
+        <location filename="../../views/labeling/utils/upload.py" line="0"/>
+        <source>Threshold:</source>
+        <translation>阈值：</translation>
+    </message>
+    <message>
+        <location filename="../../views/labeling/utils/upload.py" line="0"/>
+        <source>Upload folder path cannot be empty!</source>
+        <translation>导入文件夹路径不能为空！</translation>
+    </message>
+    <message>
+        <location filename="../../views/labeling/utils/upload.py" line="0"/>
+        <source>Please select at least one category!</source>
+        <translation>请至少选择一个类别！</translation>
     </message>
 </context>
 <context>
@@ -3859,12 +4133,12 @@ If not, please manually modify the `Name` field value.</source>
     <message>
         <location filename="../../views/labeling/utils/upload.py" line="1457"/>
         <source>You are going to upload new annotations to this task. Continue?</source>
-        <translation>您将要上传新的标签到此任务。是否覆盖？</translation>
+        <translation>您将要导入新的标签到此任务。是否覆盖？</translation>
     </message>
     <message>
         <location filename="../../views/labeling/utils/upload.py" line="1470"/>
         <source>Uploading...</source>
-        <translation>导入中。。。</translation>
+        <translation>导入中...</translation>
     </message>
     <message>
         <location filename="../../views/labeling/utils/upload.py" line="1470"/>
@@ -3929,12 +4203,12 @@ If not, please manually modify the `Name` field value.</source>
     <message>
         <location filename="../../views/labeling/utils/upload.py" line="1385"/>
         <source>Upload Options</source>
-        <translation>上传选项</translation>
+        <translation>导入选项</translation>
     </message>
     <message>
         <location filename="../../views/labeling/utils/upload.py" line="1404"/>
         <source>Select Upload Folder</source>
-        <translation>选择上传文件夹</translation>
+        <translation>选择导入文件夹</translation>
     </message>
     <message>
         <location filename="../../views/labeling/utils/upload.py" line="1415"/>
@@ -3969,7 +4243,7 @@ If not, please manually modify the `Name` field value.</source>
     <message>
         <location filename="../../views/labeling/utils/upload.py" line="1523"/>
         <source>Upload completed successfully!</source>
-        <translation>上传完成！</translation>
+        <translation>导入完成！</translation>
     </message>
     <message>
         <location filename="../../views/labeling/utils/upload.py" line="1627"/>
@@ -3984,12 +4258,12 @@ If not, please manually modify the `Name` field value.</source>
     <message>
         <location filename="../../views/labeling/utils/upload.py" line="1654"/>
         <source>Uploading shape attributes file successfully!</source>
-        <translation>上传对象属性文件成功！</translation>
+        <translation>导入对象属性文件成功！</translation>
     </message>
     <message>
         <location filename="../../views/labeling/utils/upload.py" line="1322"/>
         <source>Error occurred while uploading shape attributes file!</source>
-        <translation type="obsolete">上传对象属性文件时发生错误！</translation>
+        <translation type="obsolete">导入对象属性文件时发生错误！</translation>
     </message>
     <message>
         <location filename="../../views/labeling/utils/upload.py" line="1723"/>
@@ -4004,19 +4278,19 @@ If not, please manually modify the `Name` field value.</source>
     <message>
         <location filename="../../views/labeling/utils/upload.py" line="1742"/>
         <source>Uploading flags file successfully!</source>
-        <translation>上传标志文件成功！</translation>
+        <translation>导入标志文件成功！</translation>
     </message>
     <message>
         <location filename="../../views/labeling/utils/upload.py" line="1404"/>
         <source>Error occurred while uploading flags file!</source>
-        <translation type="obsolete">上传标志文件时发生错误！</translation>
+        <translation type="obsolete">导入标志文件时发生错误！</translation>
     </message>
     <message>
         <location filename="../../views/labeling/utils/upload.py" line="1317"/>
         <source>Uploading annotations successfully!
 Results have been saved to:
 %s</source>
-        <translation>上传标签成功！
+        <translation>导入标签成功！
 结果已保存到：
 %s</translation>
     </message>
@@ -4043,7 +4317,7 @@ Results have been saved to:
     <message>
         <location filename="../../views/labeling/utils/upload.py" line="1581"/>
         <source>You are going to upload new labels to this task. Continue?</source>
-        <translation>您将要为此任务上传新标签。是否继续？</translation>
+        <translation>您将要为此任务导入新标签。是否继续？</translation>
     </message>
     <message>
         <location filename="../../views/labeling/utils/upload.py" line="1604"/>
@@ -4073,7 +4347,7 @@ Results have been saved to:
     <message>
         <location filename="../../views/labeling/utils/upload.py" line="523"/>
         <source>Upload folder path cannot be empty!</source>
-        <translation>上传文件夹路径不能为空！</translation>
+        <translation>导入文件夹路径不能为空！</translation>
     </message>
     <message>
         <location filename="../../views/labeling/utils/upload.py" line="554"/>

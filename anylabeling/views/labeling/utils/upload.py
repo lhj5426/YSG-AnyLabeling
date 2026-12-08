@@ -104,12 +104,13 @@ class UploadMotThread(QThread):
 class UploadCocoThread(QThread):
     finished = pyqtSignal(bool, str)
 
-    def __init__(self, converter, input_file, output_dir_path, mode):
+    def __init__(self, converter, input_file, output_dir_path, mode, merge=False):
         super().__init__()
         self.converter = converter
         self.input_file = input_file
         self.output_dir_path = output_dir_path
         self.mode = mode
+        self.merge = merge
 
     def run(self):
         try:
@@ -119,6 +120,7 @@ class UploadCocoThread(QThread):
                 input_file=self.input_file,
                 output_dir_path=self.output_dir_path,
                 mode=self.mode,
+                merge=self.merge,
             )
 
             self.finished.emit(True, "")
@@ -220,7 +222,7 @@ def upload_vlm_r1_ovd_annotation(self):
 
         progress_dialog.close()
         template = (
-            "上传标注成功！\n"
+            "导入标注成功！\n"
             "结果已保存到：\n"
             "%s"
         )
@@ -319,7 +321,7 @@ def upload_ppocr_annotation(self, mode):
             self.load_file(self.filename)
 
             popup = Popup(
-                "上传标注成功！",
+                "导入标注成功！",
                 self,
                 icon=new_icon_path("copy-green", "svg"),
             )
@@ -399,7 +401,7 @@ def upload_odvg_annotation(self):
             self.load_file(self.filename)
 
             popup = Popup(
-                "上传标注成功！",
+                "导入标注成功！",
                 self,
                 icon=new_icon_path("copy-green", "svg"),
             )
@@ -632,7 +634,7 @@ def upload_mmgd_annotation(self, LABEL_OPACITY):
 
         progress_dialog.close()
         template = (
-            "上传标注成功！\n"
+            "导入标注成功！\n"
             "结果已保存到：\n"
             "%s"
         )
@@ -755,7 +757,7 @@ def upload_mot_annotation(self, LABEL_OPACITY):
             self.load_file(self.filename)
 
             popup = Popup(
-                "上传标注成功！",
+                "导入标注成功！",
                 self,
                 icon=new_icon_path("copy-green", "svg"),
             )
@@ -958,7 +960,7 @@ def upload_mask_annotation(self, LABEL_OPACITY):
 
         progress_dialog.close()
         template = (
-            "上传标注成功！\n"
+            "导入标注成功！\n"
             "结果已保存到：\n"
             "%s"
         )
@@ -1129,7 +1131,7 @@ def upload_dota_annotation(self):
 
         progress_dialog.close()
         template = (
-            "上传标注成功！\n"
+            "导入标注成功！\n"
             "结果已保存到：\n"
             "%s"
         )
@@ -1176,21 +1178,30 @@ def upload_coco_annotation(self, mode):
     if self.output_dir:
         output_dir_path = self.output_dir
 
-    response = QtWidgets.QMessageBox()
-    response.setIcon(QtWidgets.QMessageBox.Warning)
-    response.setWindowTitle(self.tr("Warning"))
-    response.setText(self.tr("Current annotation will be lost"))
-    response.setInformativeText(
-        self.tr(
-            "You are going to upload new annotations to this task. Continue?"
-        )
-    )
-    response.setStandardButtons(
-        QtWidgets.QMessageBox.Cancel | QtWidgets.QMessageBox.Ok
-    )
-    response.setStyleSheet(get_msg_box_style())
+    msg_box = QtWidgets.QMessageBox(self)
+    msg_box.setWindowTitle(self.tr("导入选项"))
+    msg_box.setText(self.tr("部分图片可能已存在标签。"))
+    msg_box.setInformativeText(self.tr("您希望合并现有标签还是覆盖它们？"))
+    msg_box.setIcon(QtWidgets.QMessageBox.Question)
 
-    if response.exec_() != QtWidgets.QMessageBox.Ok:
+    merge_button = msg_box.addButton(
+        self.tr("合并"), QtWidgets.QMessageBox.AcceptRole
+    )
+    overwrite_button = msg_box.addButton(
+        self.tr("覆盖"), QtWidgets.QMessageBox.DestructiveRole
+    )
+    cancel_button = msg_box.addButton(
+        self.tr("取消"), QtWidgets.QMessageBox.RejectRole
+    )
+    msg_box.setDefaultButton(merge_button)
+
+    msg_box.exec_()
+
+    if msg_box.clickedButton() == merge_button:
+        merge = True
+    elif msg_box.clickedButton() == overwrite_button:
+        merge = False
+    else:  # 取消或直接关闭
         return
 
     progress_dialog = QProgressDialog(
@@ -1204,7 +1215,7 @@ def upload_coco_annotation(self, mode):
     progress_dialog.setStyleSheet(get_progress_dialog_style())
 
     self.upload_thread = UploadCocoThread(
-        LabelConverter(), input_file, output_dir_path, mode
+        LabelConverter(), input_file, output_dir_path, mode, merge
     )
 
     def on_upload_finished(success, error_msg):
@@ -1214,7 +1225,7 @@ def upload_coco_annotation(self, mode):
             self.load_file(self.filename)
 
             popup = Popup(
-                "上传标注成功！",
+                "导入标注成功！",
                 self,
                 icon=new_icon_path("copy-green", "svg"),
             )
@@ -1382,7 +1393,7 @@ def upload_voc_annotation(self, mode):
 
         progress_dialog.close()
         template = (
-            "上传标注成功！\n"
+            "导入标注成功！\n"
             "结果已保存到：\n"
             "%s"
         )
@@ -1630,7 +1641,7 @@ def upload_yolo_annotation(self, mode, LABEL_OPACITY):
         elif self.filename:
             self.load_file(self.filename)
         popup = Popup(
-            "上传完成！",
+            "导入完成！",
             self,
             icon=new_icon_path("copy-green", "svg"),
         )
@@ -1761,7 +1772,7 @@ def upload_shape_attrs_file(self, LABEL_OPACITY):
         self.canvas.mode_changed.disconnect(self.set_edit_mode)
 
         popup = Popup(
-            "上传形状属性文件成功！",
+            "导入形状属性文件成功！",
             self,
             icon=new_icon_path("copy-green", "svg"),
         )
@@ -1809,7 +1820,7 @@ def upload_label_flags_file(self, LABEL_OPACITY):
         self.label_dialog.upload_flags(self.label_flags)
 
         popup = Popup(
-            "上传标志文件成功！",
+            "导入标志文件成功！",
             self,
             icon=new_icon_path("copy-green", "svg"),
         )
@@ -1849,7 +1860,7 @@ def upload_image_flags_file(self):
         self.load_file(self.filename)
 
         popup = Popup(
-            "上传标志文件成功！",
+            "导入标志文件成功！",
             self,
             icon=new_icon_path("copy-green", "svg"),
         )
@@ -2143,7 +2154,7 @@ def upload_labelplus_annotation(self):
     response.setText(self.tr("当前标注将会丢失"))
     response.setInformativeText(
         self.tr(
-            "您将要为此任务上传新的标注。是否继续？"
+            "您将要为此任务导入新的标注。是否继续？"
         )
     )
     response.setStandardButtons(
@@ -2447,7 +2458,7 @@ def upload_manga109_annotation(self):
     response.setText(self.tr("当前标注将会丢失"))
     response.setInformativeText(
         self.tr(
-            "您将要为此任务上传新的标注。是否继续？"
+            "您将要为此任务导入新的标注。是否继续？"
         )
     )
     response.setStandardButtons(

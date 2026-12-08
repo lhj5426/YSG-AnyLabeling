@@ -104,6 +104,8 @@ class ExportThread(QThread):
         mode,
         prefix=None,
         excluded_labels=None,
+        dataset_ratios=None,
+        save_images=False,
     ):
         super().__init__()
         self.converter = converter
@@ -113,6 +115,8 @@ class ExportThread(QThread):
         self.mode = mode
         self.prefix = prefix
         self.excluded_labels = excluded_labels
+        self.dataset_ratios = dataset_ratios
+        self.save_images = save_images
 
     def run(self):
         try:
@@ -137,6 +141,15 @@ class ExportThread(QThread):
                 self.converter.custom_to_odvg(
                     self.image_list, self.label_dir_path, self.save_path
                 )
+            elif self.dataset_ratios is not None:
+                self.converter.custom_to_coco_dataset(
+                    self.image_list,
+                    self.label_dir_path,
+                    self.save_path,
+                    self.mode,
+                    ratios=self.dataset_ratios,
+                    excluded_labels=self.excluded_labels,
+                )
             else:
                 self.converter.custom_to_coco(
                     self.image_list,
@@ -145,6 +158,16 @@ class ExportThread(QThread):
                     self.mode,
                     excluded_labels=self.excluded_labels,
                 )
+                if self.save_images:
+                    for image_file in self.image_list:
+                        if not osp.exists(image_file):
+                            continue
+                        shutil.copy(
+                            image_file,
+                            osp.join(
+                                self.save_path, osp.basename(image_file)
+                            ),
+                        )
             self.finished.emit(True, "")
         except Exception as e:
             self.finished.emit(False, str(e))
@@ -1378,7 +1401,7 @@ def export_coco_annotation(self, mode):
         if not self.yaml_file:
             return
         converter = LabelConverter(pose_cfg_file=self.yaml_file)
-    elif mode in ["rectangle", "polygon"]:
+    elif mode in ["rectangle", "polygon", "rectangle_polygon"]:
         filter = "Classes Files (*.txt);;All Files (*)"
         self.classes_file, _ = QtWidgets.QFileDialog.getOpenFileName(
             self,
@@ -1478,6 +1501,37 @@ def export_coco_annotation(self, mode):
     advanced_filter_layout.addStretch()
     layout.addLayout(advanced_filter_layout)
 
+    save_images_checkbox = QtWidgets.QCheckBox(self.tr("同时保存图片"))
+    save_images_checkbox.setChecked(True)
+    layout.addWidget(save_images_checkbox)
+
+    split_checkbox = QtWidgets.QCheckBox(
+        self.tr("划分训练/验证/测试（按图片随机分）")
+    )
+    split_checkbox.setChecked(False)
+    layout.addWidget(split_checkbox)
+
+    ratio_layout = QtWidgets.QHBoxLayout()
+    ratio_layout.setSpacing(8)
+    ratio_layout.addWidget(QtWidgets.QLabel(self.tr("比例")))
+    ratio_edits = []
+    for default in ("0.8", "0.1", "0.1"):
+        edit = QtWidgets.QLineEdit(default)
+        edit.setFixedWidth(64)
+        edit.setEnabled(False)
+        ratio_layout.addWidget(edit)
+        ratio_edits.append(edit)
+    ratio_layout.addStretch()
+    layout.addLayout(ratio_layout)
+
+    def _on_split_toggle(checked):
+        for edit in ratio_edits:
+            edit.setEnabled(checked)
+        if checked:
+            save_images_checkbox.setChecked(True)
+
+    split_checkbox.toggled.connect(_on_split_toggle)
+
     button_layout = QHBoxLayout()
     button_layout.setContentsMargins(0, 16, 0, 0)
     button_layout.setSpacing(8)
@@ -1500,6 +1554,24 @@ def export_coco_annotation(self, mode):
 
     if not result:
         return
+
+    save_images = save_images_checkbox.isChecked()
+    dataset_ratios = None
+    if split_checkbox.isChecked():
+        try:
+            values = [float(edit.text()) for edit in ratio_edits]
+            total = sum(values)
+            if total <= 0:
+                raise ValueError
+            dataset_ratios = tuple(v / total for v in values)
+        except ValueError:
+            popup = Popup(
+                self.tr("划分比例填写有误，请填数字"),
+                self,
+                icon=new_icon_path("warning", "svg"),
+            )
+            popup.show_popup(self, position="center")
+            return
 
     save_path = path_edit.text()
     if osp.exists(save_path):
@@ -1542,7 +1614,13 @@ def export_coco_annotation(self, mode):
     progress_dialog.setStyleSheet(get_progress_dialog_style())
 
     self.export_thread = ExportThread(
-        converter, image_list, label_dir_path, save_path, mode
+        converter,
+        image_list,
+        label_dir_path,
+        save_path,
+        mode,
+        dataset_ratios=dataset_ratios,
+        save_images=save_images,
     )
 
     def on_export_finished(success, error_msg):

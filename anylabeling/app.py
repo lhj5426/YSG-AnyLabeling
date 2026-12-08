@@ -245,6 +245,23 @@ def main():
     loaded_language = translator.load(
         ":/languages/translations/" + language + ".qm"
     )
+
+    # Qt 自带控件的文案（对话框的 OK / Cancel 等）不在本项目的 .ts 里，
+    # 要额外加载 Qt 自己的翻译，否则标准按钮永远是英文
+    qt_translator = QtCore.QTranslator()
+    try:
+        qt_translations_path = QtCore.QLibraryInfo.location(
+            QtCore.QLibraryInfo.TranslationsPath
+        )
+    except Exception:
+        qt_translations_path = ""
+    qt_loaded = qt_translator.load(
+        "qt_" + language, qt_translations_path
+    )
+    if not qt_loaded:
+        qt_loaded = qt_translator.load(
+            "qtbase_" + language, qt_translations_path
+        )
     # Enable scaling for high dpi screens
     QtWidgets.QApplication.setAttribute(
         QtCore.Qt.AA_EnableHighDpiScaling, True
@@ -267,6 +284,10 @@ def main():
             f"Failed to load translation for {language}. "
             "Using default language.",
         )
+
+    if qt_loaded:
+        app.installTranslator(qt_translator)
+        app._qt_translator = qt_translator
 
     if filename:
         try:

@@ -2703,6 +2703,16 @@ Reset the label as {}.</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
+        <location filename="../../views/labeling/label_widget.py" line="3184"/>
+        <source>&amp;Export COCO Detection + Instance Segmentation Annotations</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../../views/labeling/label_widget.py" line="3190"/>
+        <source>Export Custom COCO Annotations with bbox and segmentation in the same annotation</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
         <location filename="../../views/labeling/label_widget.py" line="1233"/>
         <source>Export Custom MASK Annotations - RGB/Gray</source>
         <translation type="unfinished"></translation>
@@ -2830,6 +2840,14 @@ Reset the label as {}.</source>
     <message>
         <location filename="../../views/labeling/label_widget.py" line="1088"/>
         <source>Upload Custom COCO Keypoint Annotations</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>&amp;Upload COCO Detection + Instance Segmentation Annotations</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Upload Custom COCO Annotations with bbox and segmentation in the same annotation</source>
         <translation type="unfinished"></translation>
     </message>
     <message>

@@ -5,7 +5,9 @@ import json
 import jsonlines
 import json_repair
 import math
+import random
 import re
+import shutil
 import uuid
 import yaml
 import pathlib
@@ -30,7 +32,9 @@ class LabelConverter:
         self.yolo_skipped_unknown_label_files = {}
         self.yolo_skipped_unknown_label_details = {}
         if classes_file:
-            with open(classes_file, "r", encoding="utf-8") as f:
+            # utf-8-sig：吃掉 Windows 记事本存 classes.txt 时带的 BOM，
+            # 否则第一个类名会变成 '\ufeffxxx'，导出后类别对不上
+            with open(classes_file, "r", encoding="utf-8-sig") as f:
                 self.classes = f.read().splitlines()
             logger.info(f"Loading classes: {self.classes}")
         self.pose_classes = {}
@@ -733,11 +737,11 @@ class LabelConverter:
         with open(output_file, "w", encoding="utf-8") as f:
             json.dump(self.custom_data, f, indent=2, ensure_ascii=False)
 
-    def coco_to_custom(self, input_file, output_dir_path, mode):
+    def coco_to_custom(self, input_file, output_dir_path, mode, merge=False):
         with open(input_file, "r", encoding="utf-8") as f:
             data = json.load(f)
 
-        if mode in ["rectangle", "polygon"]:
+        if mode in ["rectangle", "polygon", "rectangle_polygon"]:
             if not self.classes:
                 for cat in data["categories"]:
                     self.classes.append(cat["name"])
@@ -768,6 +772,9 @@ class LabelConverter:
             image_id = dic_info["image_id"]
 
             if mode == "rectangle":
+                # 这个框是导出时给纯多边形补的外接框，检测入口不要它
+                if dic_info.get("bbox_synthesized"):
+                    continue
                 shape_type = "rectangle"
                 bbox = dic_info["bbox"]
                 xmin = bbox[0]
@@ -795,6 +802,9 @@ class LabelConverter:
                 total_info[dic_info["image_id"]]["shapes"].append(shape)
 
             elif mode == "polygon":
+                # 这个掩膜是导出时给纯矩形补的矩形，分割入口不要它
+                if dic_info.get("seg_synthesized"):
+                    continue
                 shape_type = "polygon"
                 segmentations_list = []
 
@@ -847,6 +857,114 @@ class LabelConverter:
                         "attributes": {},
                     }
                     total_info[dic_info["image_id"]]["shapes"].append(shape)
+
+            elif mode == "rectangle_polygon":
+                # 同一实例同时带 bbox 和 segmentation。导出时有意补出来的
+                # 框/掩膜带了 bbox_synthesized / seg_synthesized 标记，
+                # 导入时不还原成独立 shape；没标记的说明本就是框+掩膜一对，
+                # 两个都还原并用 group_id 关联，回环不丢东西。
+                bbox = dic_info["bbox"]
+                xmin, ymin = bbox[0], bbox[1]
+                xmax, ymax = xmin + bbox[2], ymin + bbox[3]
+
+                polygons = []
+                for segmentation in dic_info.get("segmentation") or []:
+                    if (
+                        isinstance(segmentation, dict)
+                        and "counts" in segmentation
+                    ):
+                        # TODO: Handle RLE format segmentation
+                        continue
+                    if not isinstance(segmentation, list):
+                        continue
+                    if len(segmentation) < 6 or len(segmentation) % 2 != 0:
+                        continue
+                    polygons.append(segmentation)
+
+                bbox_synthesized = bool(dic_info.get("bbox_synthesized"))
+                seg_synthesized = bool(dic_info.get("seg_synthesized"))
+                # 兼容没有标记的旧导出文件：掩膜四角正好等于 bbox 视为补的
+                if len(polygons) == 1 and self._is_bbox_corners(
+                    polygons[0], xmin, ymin, xmax, ymax
+                ):
+                    seg_synthesized = True
+
+                if seg_synthesized:
+                    polygons = []
+
+                keep_rect = not bbox_synthesized
+                keep_poly = bool(polygons)
+
+                group_id = None
+                if keep_rect and keep_poly:
+                    group_id = image_ids.get(image_id, 0) + 1
+                    image_ids[image_id] = group_id
+                elif keep_poly and len(polygons) > 1:
+                    group_id = image_ids.get(image_id, 0) + 1
+                    image_ids[image_id] = group_id
+
+                if keep_rect:
+                    total_info[image_id]["shapes"].append(
+                        {
+                            "label": label,
+                            "shape_type": "rectangle",
+                            "flags": {},
+                            "points": [
+                                [xmin, ymin],
+                                [xmax, ymin],
+                                [xmax, ymax],
+                                [xmin, ymax],
+                            ],
+                            "group_id": group_id,
+                            "description": None,
+                            "difficult": difficult,
+                            "attributes": {},
+                        }
+                    )
+                elif not keep_poly:
+                    # 兜底：框是补的、掩膜也没有，至少留个矩形
+                    total_info[image_id]["shapes"].append(
+                        {
+                            "label": label,
+                            "shape_type": "rectangle",
+                            "flags": {},
+                            "points": [
+                                [xmin, ymin],
+                                [xmax, ymin],
+                                [xmax, ymax],
+                                [xmin, ymax],
+                            ],
+                            "group_id": None,
+                            "description": None,
+                            "difficult": difficult,
+                            "attributes": {},
+                        }
+                    )
+
+                for segmentation in polygons:
+                    points = []
+                    seen_points = set()
+                    for i in range(0, len(segmentation), 2):
+                        point = (segmentation[i], segmentation[i + 1])
+                        if point not in seen_points:
+                            points.append([point[0], point[1]])
+                            seen_points.add(point)
+
+                    if len(points) < 3:
+                        continue
+
+                    total_info[image_id]["shapes"].append(
+                        {
+                            "label": label,
+                            "shape_type": "polygon",
+                            "flags": {},
+                            "points": points,
+                            "group_id": group_id,
+                            "description": None,
+                            "difficult": difficult,
+                            "attributes": {},
+                        }
+                    )
 
             elif mode == "pose":
                 if image_id not in image_ids:
@@ -907,7 +1025,6 @@ class LabelConverter:
 
         for dic_info in total_info.values():
             self.reset()
-            self.custom_data["shapes"] = dic_info["shapes"]
             self.custom_data["imagePath"] = dic_info["imagePath"]
             self.custom_data["imageHeight"] = dic_info["imageHeight"]
             self.custom_data["imageWidth"] = dic_info["imageWidth"]
@@ -916,6 +1033,33 @@ class LabelConverter:
                 output_dir_path,
                 osp.splitext(dic_info["imagePath"])[0] + ".json",
             )
+
+            shapes = dic_info["shapes"]
+            if merge and osp.exists(output_file):
+                # 合并：保留已有标签，把这次导入的追加在后面。
+                # 新的 group_id 整体后移，避免和旧的重号串成一组
+                try:
+                    with open(output_file, "r", encoding="utf-8") as f:
+                        old_shapes = json.load(f).get("shapes") or []
+                except Exception:
+                    old_shapes = []
+
+                if old_shapes:
+                    max_gid = 0
+                    for old_shape in old_shapes:
+                        gid = old_shape.get("group_id")
+                        if gid is not None:
+                            try:
+                                max_gid = max(max_gid, int(gid))
+                            except (TypeError, ValueError):
+                                pass
+                    for shape in shapes:
+                        gid = shape.get("group_id")
+                        if gid is not None:
+                            shape["group_id"] = int(gid) + max_gid
+                    shapes = list(old_shapes) + shapes
+
+            self.custom_data["shapes"] = shapes
             with open(output_file, "w", encoding="utf-8") as f:
                 json.dump(self.custom_data, f, indent=2, ensure_ascii=False)
 
@@ -2034,11 +2178,102 @@ class LabelConverter:
         return is_emtpy_file
 
     def custom_to_coco(self, image_list, input_path, output_path, mode, excluded_labels=None):
+        coco_data = self._build_coco(image_list, input_path, mode, excluded_labels)
+        output_file = osp.join(output_path, self._coco_file_name(mode))
+        with open(output_file, "w", encoding="utf-8") as f:
+            json.dump(coco_data, f, indent=4, ensure_ascii=False)
+
+    @staticmethod
+    def _coco_file_name(mode):
+        return {
+            "rectangle": "coco_detection.json",
+            "polygon": "coco_instance_segmentation.json",
+            "pose": "coco_keypoints.json",
+            "rectangle_polygon": "coco_detection_segmentation.json",
+        }.get(mode, "coco_annotations.json")
+
+    def custom_to_coco_dataset(
+        self,
+        image_list,
+        input_path,
+        output_path,
+        mode,
+        ratios=(0.8, 0.1, 0.1),
+        seed=0,
+        excluded_labels=None,
+    ):
+        """导出可直接训练的 COCO 数据集：图片 + train/valid/test 各自一份标注。
+
+        布局（RF-DETR / YOLO 通用）：
+            output_path/train/_annotations.coco.json + 图片
+            output_path/valid/_annotations.coco.json + 图片
+            output_path/test/_annotations.coco.json  + 图片
+        """
+        coco_data = self._build_coco(image_list, input_path, mode, excluded_labels)
+
+        # 按图片划分，保证同一张图的所有实例落在同一个 split
+        path_by_name = {osp.basename(p): p for p in image_list}
+        images = list(coco_data["images"])
+        random.Random(seed).shuffle(images)
+        total = len(images)
+        n_train = int(total * ratios[0])
+        n_valid = int(total * ratios[1])
+        splits = {
+            "train": images[:n_train],
+            "valid": images[n_train : n_train + n_valid],
+            "test": images[n_train + n_valid :],
+        }
+
+        anns_by_image = {}
+        for ann in coco_data["annotations"]:
+            anns_by_image.setdefault(ann["image_id"], []).append(ann)
+
+        for split_name, split_images in splits.items():
+            split_dir = osp.join(output_path, split_name)
+            os.makedirs(split_dir, exist_ok=True)
+
+            id_map = {
+                img["id"]: new_id
+                for new_id, img in enumerate(split_images, start=1)
+            }
+            new_images = []
+            for img in split_images:
+                item = dict(img)
+                item["id"] = id_map[img["id"]]
+                item["file_name"] = osp.basename(img["file_name"])
+                new_images.append(item)
+                src = path_by_name.get(item["file_name"])
+                if src and osp.exists(src):
+                    shutil.copy(src, osp.join(split_dir, item["file_name"]))
+
+            new_anns = []
+            for img in split_images:
+                for ann in anns_by_image.get(img["id"], []):
+                    item = dict(ann)
+                    item["id"] = len(new_anns) + 1
+                    item["image_id"] = id_map[img["id"]]
+                    new_anns.append(item)
+
+            split_coco = {
+                key: coco_data[key]
+                for key in ("info", "licenses", "categories")
+                if key in coco_data
+            }
+            split_coco["images"] = new_images
+            split_coco["annotations"] = new_anns
+            with open(
+                osp.join(split_dir, "_annotations.coco.json"),
+                "w",
+                encoding="utf-8",
+            ) as f:
+                json.dump(split_coco, f, indent=4, ensure_ascii=False)
+
+    def _build_coco(self, image_list, input_path, mode, excluded_labels=None):
         if excluded_labels is None:
             excluded_labels = []
         coco_data = self.get_coco_data(mode)
 
-        if mode == "rectangle":
+        if mode in ["rectangle", "rectangle_polygon"]:
             for i, class_name in enumerate(self.classes):
                 coco_data["categories"].append(
                     {"id": i + 1, "name": class_name, "supercategory": ""}
@@ -2075,6 +2310,9 @@ class LabelConverter:
                 pose_data = {}
             elif mode == "polygon":
                 polygon_data = {}
+            elif mode == "rectangle_polygon":
+                rect_items = []
+                poly_items = []
 
             image_name = osp.basename(image_file)
             label_name = osp.splitext(image_name)[0] + ".json"
@@ -2197,6 +2435,57 @@ class LabelConverter:
                         flattened_points
                     )
 
+                elif mode == "rectangle_polygon":
+                    if label not in self.classes:
+                        continue
+                    # 配对用的 group_id 必须是标注里真实存在的值，
+                    # 不能用上面兜底 hash 出来的随机值
+                    raw_group_id = shape.get("group_id", None)
+                    if raw_group_id is not None:
+                        raw_group_id = int(raw_group_id)
+
+                    if shape_type == "rectangle":
+                        if len(points) == 2:
+                            points = rectangle_from_diagonal(points)
+                        xs = [p[0] for p in points]
+                        ys = [p[1] for p in points]
+                        rect_items.append(
+                            {
+                                "label": label,
+                                "bbox": [
+                                    min(xs),
+                                    min(ys),
+                                    max(xs) - min(xs),
+                                    max(ys) - min(ys),
+                                ],
+                                "difficult": difficult,
+                                "group_id": raw_group_id,
+                            }
+                        )
+                    elif shape_type == "polygon":
+                        flattened_points = [
+                            coord for point in points for coord in point
+                        ]
+                        xs = [p[0] for p in points]
+                        ys = [p[1] for p in points]
+                        poly_items.append(
+                            {
+                                "label": label,
+                                "segmentation": [flattened_points],
+                                "bbox": [
+                                    min(xs),
+                                    min(ys),
+                                    max(xs) - min(xs),
+                                    max(ys) - min(ys),
+                                ],
+                                "area": self.calculate_polygon_area(
+                                    [flattened_points]
+                                ),
+                                "difficult": difficult,
+                                "group_id": raw_group_id,
+                            }
+                        )
+
             if mode == "pose":
                 for data in pose_data.values():
                     points = data["rectangle"]
@@ -2271,18 +2560,154 @@ class LabelConverter:
 
                     annotation_id += 1
 
+            elif mode == "rectangle_polygon":
+                used_rect = set()
+                used_poly = set()
+
+                def _push_instance(
+                    label,
+                    bbox,
+                    segmentation,
+                    area,
+                    difficult,
+                    bbox_synthesized=False,
+                    seg_synthesized=False,
+                ):
+                    nonlocal annotation_id
+                    ann = {
+                        "id": annotation_id,
+                        "image_id": image_id,
+                        "category_id": self.classes.index(label) + 1,
+                        "bbox": bbox,
+                        "area": area,
+                        "iscrowd": 0,
+                        "ignore": int(difficult),
+                        "segmentation": segmentation,
+                    }
+                    # 标记导出时补出来的框/掩膜，导入端据此判断该不该还原成
+                    # 独立 shape。pycocotools 只读固定几个键，多余字段会被忽略
+                    if bbox_synthesized:
+                        ann["bbox_synthesized"] = 1
+                    if seg_synthesized:
+                        ann["seg_synthesized"] = 1
+                    coco_data["annotations"].append(ann)
+                    annotation_id += 1
+
+                # 1) group_id 精确配对（同一实例的矩形和多边形）
+                for pi, poly in enumerate(poly_items):
+                    if poly["group_id"] is None:
+                        continue
+                    for ri, rect in enumerate(rect_items):
+                        if ri in used_rect:
+                            continue
+                        if rect["label"] != poly["label"]:
+                            continue
+                        if rect["group_id"] != poly["group_id"]:
+                            continue
+                        _push_instance(
+                            poly["label"],
+                            rect["bbox"],
+                            poly["segmentation"],
+                            poly["area"],
+                            poly["difficult"],
+                        )
+                        used_rect.add(ri)
+                        used_poly.add(pi)
+                        break
+
+                # 2) 没有 group_id 时按 IoU 配对：
+                #    掩膜外接框通常比手画的框略大一圈，用包含判定会全部落空，
+                #    所以取外接框 IoU 最高且不低于 0.5 的那个矩形
+                for pi, poly in enumerate(poly_items):
+                    if pi in used_poly:
+                        continue
+                    best_ri = None
+                    best_iou = 0.0
+                    for ri, rect in enumerate(rect_items):
+                        if ri in used_rect:
+                            continue
+                        if rect["label"] != poly["label"]:
+                            continue
+                        iou = self._bbox_iou(rect["bbox"], poly["bbox"])
+                        if iou > best_iou:
+                            best_iou = iou
+                            best_ri = ri
+                    if best_ri is not None and best_iou >= 0.5:
+                        rect = rect_items[best_ri]
+                        _push_instance(
+                            poly["label"],
+                            rect["bbox"],
+                            poly["segmentation"],
+                            poly["area"],
+                            poly["difficult"],
+                        )
+                        used_rect.add(best_ri)
+                        used_poly.add(pi)
+
+                # 3) 落单的多边形：bbox 用外接框补
+                for pi, poly in enumerate(poly_items):
+                    if pi in used_poly:
+                        continue
+                    _push_instance(
+                        poly["label"],
+                        poly["bbox"],
+                        poly["segmentation"],
+                        poly["area"],
+                        poly["difficult"],
+                        bbox_synthesized=True,
+                    )
+
+                # 4) 落单的矩形：用 bbox 生成矩形多边形
+                #    COCO 实例分割里不能留空 segmentation，
+                #    pycocotools 评估时会对空数组报 IndexError
+                for ri, rect in enumerate(rect_items):
+                    if ri in used_rect:
+                        continue
+                    x, y, w, h = rect["bbox"]
+                    _push_instance(
+                        rect["label"],
+                        rect["bbox"],
+                        [[x, y, x + w, y, x + w, y + h, x, y + h]],
+                        w * h,
+                        rect["difficult"],
+                        seg_synthesized=True,
+                    )
+
             image_id += 1
 
-        if mode == "rectangle":
-            output_file = osp.join(output_path, "coco_detection.json")
-        elif mode == "polygon":
-            output_file = osp.join(
-                output_path, "coco_instance_segmentation.json"
-            )
-        elif mode == "pose":
-            output_file = osp.join(output_path, "coco_keypoints.json")
-        with open(output_file, "w", encoding="utf-8") as f:
-            json.dump(coco_data, f, indent=4, ensure_ascii=False)
+        return coco_data
+
+    @staticmethod
+    def _is_bbox_corners(flat_points, xmin, ymin, xmax, ymax):
+        """扁平多边形是否恰好就是 (xmin,ymin)-(xmax,ymax) 这个矩形的四角。"""
+        if len(flat_points) != 8:
+            return False
+        pts = {
+            (round(flat_points[i], 3), round(flat_points[i + 1], 3))
+            for i in range(0, 8, 2)
+        }
+        corners = {
+            (round(xmin, 3), round(ymin, 3)),
+            (round(xmax, 3), round(ymin, 3)),
+            (round(xmax, 3), round(ymax, 3)),
+            (round(xmin, 3), round(ymax, 3)),
+        }
+        return pts == corners
+
+    @staticmethod
+    def _bbox_iou(a, b):
+        """两个 xywh 框的 IoU。"""
+        ax, ay, aw, ah = a
+        bx, by, bw, bh = b
+        ix1 = max(ax, bx)
+        iy1 = max(ay, by)
+        ix2 = min(ax + aw, bx + bw)
+        iy2 = min(ay + ah, by + bh)
+        iw = max(0.0, ix2 - ix1)
+        ih = max(0.0, iy2 - iy1)
+        inter = iw * ih
+        union = aw * ah + bw * bh - inter
+        return inter / union if union > 0 else 0.0
 
     def custom_to_dota(self, input_file, output_file):
         with open(input_file, "r", encoding="utf-8") as f:

@@ -2996,6 +2996,15 @@ class LabelingWidget(QtWidgets.QWidget):
             icon="format_coco",
             tip=self.tr("Upload Custom COCO Keypoint Annotations"),
         )
+        upload_coco_det_seg_annotation = action(
+            self.tr("&Upload COCO Detection + Instance Segmentation Annotations"),
+            lambda: utils.upload_coco_annotation(self, "rectangle_polygon"),
+            None,
+            icon="format_coco",
+            tip=self.tr(
+                "Upload Custom COCO Annotations with bbox and segmentation in the same annotation"
+            ),
+        )
         upload_dota_annotation = action(
             self.tr("&Upload DOTA Annotations"),
             lambda: utils.upload_dota_annotation(self),
@@ -3180,6 +3189,16 @@ class LabelingWidget(QtWidgets.QWidget):
             None,
             icon="format_coco",
             tip=self.tr("Export Custom COCO Keypoint Annotations"),
+        )
+        export_coco_det_seg_annotation = action(
+            self.tr("&Export COCO Detection + Instance Segmentation Annotations"),
+            lambda: utils.export_coco_annotation(self, "rectangle_polygon"),
+            None,
+            icon="format_coco",
+            tip=self.tr(
+                "Export Custom COCO Annotations with bbox and segmentation "
+                "in the same annotation"
+            ),
         )
         export_dota_annotation = action(
             self.tr("&Export DOTA Annotations"),
@@ -3491,6 +3510,7 @@ class LabelingWidget(QtWidgets.QWidget):
             upload_coco_det_annotation=upload_coco_det_annotation,
             upload_coco_seg_annotation=upload_coco_seg_annotation,
             upload_coco_pose_annotation=upload_coco_pose_annotation,
+            upload_coco_det_seg_annotation=upload_coco_det_seg_annotation,
             upload_dota_annotation=upload_dota_annotation,
             upload_mask_annotation=upload_mask_annotation,
             upload_mot_annotation=upload_mot_annotation,
@@ -3514,6 +3534,7 @@ class LabelingWidget(QtWidgets.QWidget):
             export_coco_det_annotation=export_coco_det_annotation,
             export_coco_seg_annotation=export_coco_seg_annotation,
             export_coco_pose_annotation=export_coco_pose_annotation,
+            export_coco_det_seg_annotation=export_coco_det_seg_annotation,
             export_dota_annotation=export_dota_annotation,
             export_mask_annotation=export_mask_annotation,
             export_mot_annotation=export_mot_annotation,
@@ -3839,6 +3860,7 @@ class LabelingWidget(QtWidgets.QWidget):
                 upload_coco_det_annotation,
                 upload_coco_seg_annotation,
                 upload_coco_pose_annotation,
+                upload_coco_det_seg_annotation,
                 None,
                 upload_dota_annotation,
                 upload_mask_annotation,
@@ -3874,6 +3896,7 @@ class LabelingWidget(QtWidgets.QWidget):
                 export_coco_det_annotation,
                 export_coco_seg_annotation,
                 export_coco_pose_annotation,
+                export_coco_det_seg_annotation,
                 None,
                 export_dota_annotation,
                 export_mask_annotation,
@@ -18826,7 +18849,8 @@ class LabelingWidget(QtWidgets.QWidget):
                     txt_count += 1
                 if has_json:
                     json_count += 1
-                if has_txt and not has_json:
+                # 缺 json 的都算候选，COCO 数据集本身就没有同名 txt
+                if not has_json:
                     pending_files.append(image_file)
 
             pending_count = len(pending_files)
@@ -18866,6 +18890,53 @@ class LabelingWidget(QtWidgets.QWidget):
             pass
         return None
 
+    def _find_coco_annotation_file(self, folder):
+        """在文件夹里找一个 COCO 数据集标注文件（整个数据集一个 json）。
+
+        anylabeling 自己的单图 json 有 shapes/imagePath，没有 images/annotations，
+        不会误判。
+        """
+        try:
+            names = os.listdir(folder)
+        except OSError:
+            return None
+
+        for name in names:
+            if not name.lower().endswith(".json"):
+                continue
+            path = osp.join(folder, name)
+            try:
+                with open(path, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+            except Exception:
+                continue
+            if (
+                isinstance(data, dict)
+                and isinstance(data.get("images"), list)
+                and isinstance(data.get("annotations"), list)
+                and isinstance(data.get("categories"), list)
+                and data["images"]
+            ):
+                return path
+        return None
+
+    def _find_coco_annotation_files(self, image_files):
+        """按图片所在目录查 COCO 数据集标注，返回 {目录: json 路径}。
+
+        子文件夹加载时 train/valid/test 各有一份，要全部找出来。
+        """
+        mapping = {}
+        seen = set()
+        for image_file in image_files:
+            folder = osp.dirname(image_file)
+            if folder in seen:
+                continue
+            seen.add(folder)
+            path = self._find_coco_annotation_file(folder)
+            if path:
+                mapping[folder] = path
+        return mapping
+
     def _prompt_auto_import_folder_labels(self, image_files, image_count, txt_count, json_count, pending_count):
         """Ask whether to auto import folder labels after the folder view is shown."""
         if not image_files or not self._config.get("auto_import_labels", False):
@@ -18875,7 +18946,19 @@ class LabelingWidget(QtWidgets.QWidget):
         if missing_json_count <= 0:
             return
 
-        if txt_count != image_count or json_count == image_count:
+        coco_files = self._find_coco_annotation_files(image_files)
+        # 既没有 COCO 数据集标注、也没有同名 TXT，没什么可导的，别弹窗
+        if not coco_files and txt_count == 0:
+            return
+
+        if coco_files:
+            names = "、".join(
+                sorted({osp.basename(p) for p in coco_files.values()})
+            )
+            message = self.tr(
+                "发现 COCO 标注文件 %s，缺少 %d 个 JSON。是否导入？"
+            ) % (names, missing_json_count)
+        elif txt_count != image_count or json_count == image_count:
             message = self.tr(
                 "发现 %d 张图片、%d 个 TXT、%d 个 JSON，缺少 %d 个 JSON。是否导入缺失的标注？"
             ) % (image_count, txt_count, json_count, missing_json_count)
@@ -18895,13 +18978,62 @@ class LabelingWidget(QtWidgets.QWidget):
         if reply_box.clickedButton() != yes_button:
             return
 
-        self._auto_import_folder_yolo_labels(image_files)
+        self._auto_import_folder_yolo_labels(image_files, coco_files)
 
-    def _auto_import_folder_yolo_labels(self, image_files):
-        """Batch import matching YOLO TXT labels for a folder."""
+    def _auto_import_folder_yolo_labels(self, image_files, coco_files=None):
+        """Batch import folder labels: COCO dataset json first, then YOLO TXT."""
+        if not image_files:
+            return
+
+        output_dir = self.output_dir or osp.dirname(image_files[0])
+
+        # 1) 有 COCO 数据集标注就一次性全部还原
+        coco_imported = False
+        if coco_files:
+            try:
+                progress_dialog = QtWidgets.QProgressDialog(
+                    self.tr("正在自动导入标签..."),
+                    self.tr("Cancel"),
+                    0,
+                    0,
+                    self,
+                )
+                progress_dialog.setWindowModality(Qt.WindowModal)
+                progress_dialog.setWindowTitle(self.tr("Progress"))
+                progress_dialog.setMinimumWidth(500)
+                progress_dialog.setMinimumHeight(150)
+                progress_dialog.setRange(0, 0)
+                progress_dialog.setStyleSheet(
+                    get_progress_dialog_style(color="#1d1d1f", height=20)
+                )
+                progress_dialog.show()
+                QtWidgets.QApplication.processEvents()
+
+                converter = LabelConverter()
+                for folder, coco_file in coco_files.items():
+                    target_dir = self.output_dir or folder
+                    converter.coco_to_custom(
+                        input_file=coco_file,
+                        output_dir_path=target_dir,
+                        mode="rectangle_polygon",
+                        merge=False,
+                    )
+                coco_imported = True
+                progress_dialog.close()
+            except Exception as e:
+                logger.warning(f"Auto import COCO failed: {e}")
+                try:
+                    progress_dialog.close()
+                except Exception:
+                    pass
+
         labels = self._config.get("labels") or []
         if not labels:
-            logger.warning("Auto import skipped: config labels are empty.")
+            if coco_imported:
+                logger.info("Auto import finished: COCO only, config labels empty.")
+                self.refresh_image_folder()
+            else:
+                logger.warning("Auto import skipped: config labels are empty.")
             return
 
         candidates = []
@@ -18922,6 +19054,8 @@ class LabelingWidget(QtWidgets.QWidget):
             candidates.append((image_file, txt_file, json_file, mode))
 
         if not candidates:
+            if coco_imported:
+                self.refresh_image_folder()
             return
 
         progress_dialog = QtWidgets.QProgressDialog(
