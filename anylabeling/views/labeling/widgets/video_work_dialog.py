@@ -21890,8 +21890,21 @@ class VideoWorkDialog(QtWidgets.QDialog):
             return
         sheng = list(zimu)
         sheng[xu:xu + 1] = [(qi, dao, wenben), (dao, zhi, wenben)]
+        # 切之前先照下原块的字段（样式 / 说话人 / 层 / 边距 / 特效 / 注释）：
+        # 字段表是按「起止 + 文字」认的，切开后两条的键都是新的，不手动抄一遍
+        # 就全掉回 Default
+        fu = self.zimu_mianban.hang_fu(xu)
+        if fu:
+            self.zimu_mianban.shezhi_zimu(sheng)
+            self.zimu_mianban.shezhi_hang_fu(xu, fu)
+            self.zimu_mianban.shezhi_hang_fu(xu + 1, fu)
+        # 轨位照原块：两块都落回原来那一行，不会掉到第一轨
+        tao = self.shijianzhou.zimu_hang_quan()
+        gui = int(tao[xu]) if 0 <= xu < len(tao) else 0
         # 切完就地留在切出来的前半段上（后半段不选）
-        xie = self._ying_yong_zimu(sheng, xu, "切分", "qiefen")
+        xie = self._ying_yong_zimu(
+            sheng, xu, "切分", "qiefen", [(xu, gui), (xu + 1, gui)]
+        )
         self.shezhi_mianban.zhuangtai_shezhi(
             f"已在 {self._shijian_wenben(dao)} 把这条字幕切成两块"
             + ("，SRT / ASS 已重写" if xie else "")
