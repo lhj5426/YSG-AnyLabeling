@@ -4460,6 +4460,14 @@ def _zhemo_chun_wen(wenben):
     return _ASS_HUA_KUO.sub("", str(wenben or "")).strip()
 
 
+def _zi_mu_kong(wenben):
+    """是不是一个「空字幕块」：把标签代码、换行标记、空白都去掉，一个字不剩"""
+    chun = _zhemo_chun_wen(wenben)
+    for ji in ("\\N", "\\n", "\\h"):
+        chun = chun.replace(ji, "")
+    return not chun.strip()
+
+
 def _suoding_chun_wen(wenben):
     """「锁定代码」开着时该显示的写法：行里的 {…} 标签块全部不画，只留台词
 
@@ -8187,6 +8195,7 @@ class ShijianZhou(QtWidgets.QWidget):
     jianbian_zi = pyqtSignal(object)        # 选中块右键「设置渐变发光」-> 外面弹设置框
     cun_zimu_gui = pyqtSignal(object)       # 右键「保存字幕」子菜单 -> [轨号]（None = 全部轨道）
     qingkong_wenben = pyqtSignal(object)    # 选中块右键「清空文本」-> 外面把这几块的文字清空
+    shanchu_kong = pyqtSignal()             # 右键「删除空字幕块」-> 外面把所有没字的块一口气删掉
     xinjian_xuanzhong_gai = pyqtSignal(bool)  # 空白处右键切「创建字幕块后选中字幕块」-> 外面存 ini
     j_qu_gai = pyqtSignal(int)              # 按住 J 拖动 -> 范围这头跟到鼠标那一毫秒
     j_qu_tuo = pyqtSignal()                 # 按住 J 又按了鼠标 -> 外面先停下播放
@@ -11852,6 +11861,8 @@ class ShijianZhou(QtWidgets.QWidget):
         a_xinjian_xuan = None
         a_qingwen = None
         a_yangshi_yanse = None
+        a_yangshi_fen_gui = None
+        a_meitiao_fen_gui = None
         a_yin_gui = a_jia_gui = a_xian_gui = None
         a_zhi_qian = a_zhi_hou = None
         a_he_xuan_gui = a_he_zheng_gui = a_chaifen = None
@@ -11917,6 +11928,10 @@ class ShijianZhou(QtWidgets.QWidget):
                 "删除字幕块（Delete）" if len(xuan) <= 1
                 else f"删除这 {len(xuan)} 段字幕块（Delete）"
             )
+            # 做字幕时留下的空壳（建了块忘了写字）：一口气全删，不用一个个点
+            a_kong = cai.addAction("删除空字幕块")
+            a_kong.setEnabled(any(_zi_mu_kong(z[2]) for z in self._zimu))
+            a_kong.triggered.connect(lambda _=False: self.shanchu_kong.emit())
             cai.addSeparator()
             # 渐变发光：给选中的块套 \1vc 四角渐变 / \bord 描边 / \1fg 外发光
             a_jianbian = cai.addAction(
@@ -11938,6 +11953,10 @@ class ShijianZhou(QtWidgets.QWidget):
             # 块 / 时间 / 样式 / 说话人全留着，只把字清掉。
             a_qingwen = cai.addAction("清空文本")
             a_qingwen.setEnabled(bool(self._zimu))
+            # 空字幕块（建了没写字）一口气删掉
+            a_kong = cai.addAction("删除空字幕块")
+            a_kong.setEnabled(any(_zi_mu_kong(z[2]) for z in self._zimu))
+            a_kong.triggered.connect(lambda _=False: self.shanchu_kong.emit())
             cai.addSeparator()
             # 空白处：没选中块 -> 批量提取 + 按颜色设说话人
             a_yanse_quan = cai.addAction("批量提取字幕颜色")
@@ -16303,6 +16322,7 @@ class VideoWorkDialog(QtWidgets.QDialog):
             ("粘贴行", "Ctrl+V", lambda _=False: self._hang_zhantie()),
             None,
             ("删除行", "Ctrl+Delete", lambda _=False: self._shoudao_zimu_shanchu()),
+            ("删除空行", "", lambda _=False: self._shan_kong_zi_mu()),
         ]
         self._hang_actions = []
         for xiang in ding:
@@ -17995,6 +18015,7 @@ class VideoWorkDialog(QtWidgets.QDialog):
         self.shijianzhou.shuangji_zimu.connect(self._shoudao_shuangji_zimu)
         self.shijianzhou.zimu_tuo.connect(self._shoudao_zimu_tuo)
         self.shijianzhou.shanchu_zimu.connect(self._shoudao_zimu_shanchu)
+        self.shijianzhou.shanchu_kong.connect(self._shan_kong_zi_mu)
         self.shijianzhou.hebing_zimu.connect(self._shoudao_zimu_hebing)
         self.shijianzhou.shitu_bian.connect(self._shuaxin_shitu_tiao)
         self.shijianzhou.yin_hang_bian.connect(self._shuaxin_huamian_zimu)
@@ -22769,6 +22790,29 @@ class VideoWorkDialog(QtWidgets.QDialog):
         xie = self._ying_yong_zimu(sheng, -1, f"删除 {len(shan)} 行", "shan")
         self.shezhi_mianban.zhuangtai_shezhi(
             f"已删除 {len(shan)} 段字幕"
+            + ("，SRT / ASS 已重写" if xie else "")
+            + "（Ctrl+S 保存字幕）"
+        )
+
+    def _shan_kong_zi_mu(self):
+        """一口气删掉所有没有文字的字幕块（只剩标签代码 / 什么都没有的）
+
+        做完字幕常剩下不少建了却没写字的空壳，一个个点太麻烦。文字 /
+        时间 / 样式这些判定跟「清空文本」一套口径：去掉 {...} 和 \\N 之后
+        一个字不剩就算空。
+        """
+        zimu = self.zimu_mianban.zimu_liebiao()
+        kong = [i for i, z in enumerate(zimu) if _zi_mu_kong(z[2])]
+        if not kong:
+            self.shezhi_mianban.zhuangtai_shezhi("没有空字幕块")
+            return
+        pao = set(kong)
+        sheng = [z for i, z in enumerate(zimu) if i not in pao]
+        xie = self._ying_yong_zimu(
+            sheng, -1, f"删除 {len(kong)} 条空字幕", "shan"
+        )
+        self.shezhi_mianban.zhuangtai_shezhi(
+            f"已删除 {len(kong)} 条空字幕"
             + ("，SRT / ASS 已重写" if xie else "")
             + "（Ctrl+S 保存字幕）"
         )
