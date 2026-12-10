@@ -20,6 +20,7 @@
 检测区域直接在 video_work_dialog.py 的视频画面上鼠标拖拽框选。
 """
 
+import bisect
 import json
 import math
 import os
@@ -2851,6 +2852,7 @@ class _AssGaoliang(QtGui.QSyntaxHighlighter):
     HUI = QtGui.QColor("#9AA0A6")       # 括号 / 小括号 / 逗号
     LAN = QtGui.QColor("#6BB6FF")       # 反斜杠 / 参数
     HONG = QtGui.QColor("#FF7AD9")      # 标签名
+    ZI_TI = QtGui.QColor("#9457EB")     # \fn 后面的字体名（整段一色）
     LU = QtGui.QColor(ZIMU_HUANHANG_SE)  # 换行标签 \N
 
     @staticmethod
@@ -2956,8 +2958,29 @@ class _AssGaoliang(QtGui.QSyntaxHighlighter):
                     ming = re.match(r"\d?[A-Za-z]+", wen[k:jie])
                     if ming:
                         # 标签名：\1c \fn \fscx 这些（前面最多带一个数字）
+                        qi_ming = k
+                        biao = ming.group(0)
+                        xiao = biao.lower()
                         self.setFormat(k, ming.end(), self.HONG)
                         k += ming.end()
+                        # \fn / \fontname 后面那一段是字体名，名字里能有空格
+                        # （Bahnschrift Condensed）、数字、连字符 —— 整段一个色，
+                        # 别再按词切开，不然 Condensed 会被当成参数染成蓝色
+                        dai = 0
+                        for qian in ("fontname", "fn"):
+                            if xiao.startswith(qian) and len(biao) > len(qian):
+                                dai = len(qian)
+                                break
+                        if dai:
+                            # 名字从标签名里那截开始，一直写到下一个 \ 或 } 为止
+                            qi_zi = qi_ming + dai
+                            can = re.match(r"[^\\]+", wen[qi_zi:jie])
+                            chang_zi = can.end() if can else 0
+                            while chang_zi and wen[qi_zi + chang_zi - 1] == " ":
+                                chang_zi -= 1     # 名字后面顺手多敲的空格不算
+                            if chang_zi > 0:
+                                self.setFormat(qi_zi, chang_zi, self.ZI_TI)
+                                k = qi_zi + chang_zi
                     else:
                         # 剩下的就是参数：75,705 / &H05F0A1& / 30 …
                         can = re.match(r"[^\\,)]+", wen[k:jie])
@@ -3034,6 +3057,35 @@ def _xuanzhong_shuzi_ma(shi):
     return bool(re.fullmatch(r"\s*[-+]?\d+(\.\d+)?\s*", shi or ""))
 
 
+_ZITI_MINGDAN = None        # 系统里装着的字体名（排好序），第一次要用才去问系统
+
+
+def _ziti_mingdan():
+    """系统里所有字体名，按名字排好（滚轮换字体用）。
+
+    几百支字体的单子只问系统一次，之后都走这份缓存 —— 滚轮一下去问一遍
+    系统会卡。名字中间的空格原样留着（Bookman Old Style 就是一支）。
+
+    带 @ 的竖排族名一律不要：Windows 上 Qt 有时会把「@微软雅黑」这种竖排
+    变体也列进来，跟横排那支是同一支字体。名单里只留横排纯名，竖排要用的
+    时候自己往前面加 @（见 _gun_gai_ziti），这样测试竖排时滚到哪支都是竖排，
+    也不会出现 @@ 这种。
+    """
+    global _ZITI_MINGDAN
+    if _ZITI_MINGDAN is None:
+        try:
+            _ZITI_MINGDAN = sorted(
+                {
+                    str(x)
+                    for x in QtGui.QFontDatabase().families()
+                    if str(x) and not str(x).startswith("@")
+                }
+            )
+        except Exception:       # noqa
+            _ZITI_MINGDAN = []
+    return _ZITI_MINGDAN
+
+
 def _shuzi_jia(shi, liang):
     """把这段数字加（减）一个量：前后空格、小数位数、负号都照旧
 
@@ -3050,6 +3102,403 @@ def _shuzi_jia(shi, liang):
     return tou + xin + wei
 
 
+def _ys_ziti_mianban():
+    """字体面板的底：跟列表同一套深底浅字，外加一条描边当浮窗"""
+    c = _ys()
+    return _ys_shuru() + _ys_liebiao() + f"""
+    QFrame#YsgZitiMianban {{
+        background-color: {c['beijing2']};
+        border: 1px solid {c['biankuang']};
+        border-radius: 8px;
+    }}
+    QLabel#YsgZitiShuo {{
+        color: {c['wenzi_ci']};
+        font-size: 12px;
+    }}
+    """
+
+
+class _ZitiMianban(QtWidgets.QFrame):
+    """圈住 \\fn 后面的字体名后，右键叫出来的字体面板
+
+    上面一个搜索框，中间一页字体，底下一排「上一页 / 第几页 / 下一页」。
+
+    一页固定摆几个，翻页就是一整页一整页地换 —— 不会出现「滚了半行、
+    下一批字体对不齐」这种事，鼠标从最上面往下扫一遍就是这一页全部。
+
+    每一项都用它自己的字体把名字画出来 —— 不用点开就知道长什么样（PS 的
+    字体列表就是这么干的）。鼠标扫过一项 = 画面上临时预览那支字体（字幕文字
+    一个字不动，也不进撤销栈）；点一下 = 真把 \\fn 后面那段名字换掉。
+
+    不记「试过哪些」：列表就按名字排着，扫到哪儿、还有多少没看，自己心里有数。
+    """
+
+    yulan = pyqtSignal(str)         # 鼠标扫到哪支字体
+    yulan_qing = pyqtSignal()       # 鼠标挪开 / 面板收起来
+    xuan_hao = pyqtSignal(str)      # 点了一支字体
+
+    KUAN = 396
+    GAO = 470
+    MEI_YE = 12        # 一页摆几支字体（钉死的：翻页才是整页对齐）
+    # 底下那行提示（{zong} 换成总页数）
+    TI_WEN = "鼠标悬浮预览  左键单击确定  右键复制字体名  ESC关闭  共 {zong} 页"
+    # 这次开软件期间面板拖到哪儿了（只活在内存里，软件一退就没了）
+    ZUO_HOU = None
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("YsgZitiMianban")
+        self.setWindowFlags(Qt.Tool | Qt.FramelessWindowHint)
+        self.setStyleSheet(_ys_ziti_mianban())
+        self.setFixedWidth(self.KUAN)
+        self._liu = []          # 搜索筛完还剩下的项（按列表里的序号）
+        self._ye = 0            # 现在第几页（0 起）
+        self._pai = ""          # 竖排前缀：\fn 写的是 @xxx 时这里是 "@"
+        # 翻页条做了两组（搜索框下、列表下各一组），这里存着好一起同步
+        self._fan_zu = []
+        self._tuo_qi = None     # 按住把手拖动时，鼠标相对窗口左上角的偏移
+
+        bu = QtWidgets.QVBoxLayout(self)
+        bu.setContentsMargins(8, 8, 8, 8)
+        bu.setSpacing(6)
+
+        self.sou = QtWidgets.QLineEdit()
+        self.sou.setPlaceholderText("输入字体名搜索")
+        self.sou.setStyleSheet(_ys_shuru())
+        self.sou.textChanged.connect(self._shai)
+        bu.addWidget(self.sou)
+        # 上面也摆一组翻页条：鼠标在上半截就不用跑到底下翻
+        bu.addLayout(self._zuo_fan_ye_tiao())
+
+        self.lie = QtWidgets.QListWidget()
+        self.lie.setStyleSheet(_ys_liebiao())
+        # 行高不统一：字大的一行就高些，列表高度要照着这一页真摆出来的算，
+        # 钉成"固定行数 × 某个行高"就会空出一大块（见 _tiao_gao）
+        self.lie.setUniformItemSizes(False)
+        # 不设鼠标跟踪收不到 itemEntered（悬浮预览靠它）
+        self.lie.setMouseTracking(True)
+        # 翻页了就不滚动：滚动条藏着，一页就是整整齐齐一屏
+        self.lie.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.lie.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.lie.itemEntered.connect(self._miao_dao)
+        self.lie.itemClicked.connect(self._dian_le)
+        # 右键一项 = 把它的字体名拷进剪贴板（左键才是替换进代码）
+        self.lie.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.lie.customContextMenuRequested.connect(self._you_jian)
+        # 鼠标真离开列表（不是挪到面板的搜索框上）才撤预览 —— 靠列表视口的
+        # Leave 事件判，比面板自己的 leaveEvent 准：鼠标从列表挪到搜索框时
+        # 面板也收 leaveEvent，会误把预览撤掉
+        self.lie.viewport().installEventFilter(self)
+        # 搜索框里按 PageUp / PageDown 也能翻页（等列表建好再挂，见 eventFilter）
+        self.sou.installEventFilter(self)
+        bu.addWidget(self.lie)
+
+        # 翻页条：上一页 / 第 x 页 / 下一页（按钮不抢焦点，能手不离键接着搜）
+        # 下面这组左右对调：下一页在左，扫完一页顺手就点
+        bu.addLayout(self._zuo_fan_ye_tiao(True))
+
+        self.shuo = QtWidgets.QLabel(self.TI_WEN.format(zong=0))
+        self.shuo.setObjectName("YsgZitiShuo")
+        bu.addWidget(self.shuo)
+
+        self._tian_mingdan()
+        self._shai("")          # 铺上第一页（高度也是这时候照着内容量的）
+        # 面板里的标签（第 / 页 / 底部提示）都没活儿干：按住它们也能拖窗口
+        for dong in self.findChildren(QtWidgets.QLabel):
+            dong.installEventFilter(self)
+
+    def _tian_mingdan(self):
+        """把系统字体名铺进列表：每一项用自己那支字体画名字
+
+        五百来支一起塞进来不卡 —— Qt 只画看得见的那几十行，没露头的项
+        光存着一支字体名，等翻到才真去取字体。
+        """
+        for ming in _ziti_mingdan():
+            xiang = QtWidgets.QListWidgetItem(self._pai + ming)
+            zi = QtGui.QFont()
+            zi.setFamily(self._pai + ming)
+            zi.setPointSize(11)
+            xiang.setFont(zi)
+            xiang.setData(Qt.UserRole, ming)
+            self.lie.addItem(xiang)
+
+    def shezhi_pai(self, pai):
+        """竖排 @ 字体：列表里也全按 @ 摆（名字带 @、字也按竖排那支画）
+
+        \\fn 里写的是 @DFGir…（竖排）的时候，列表要是还摆横排，扫过去预览
+        出来的就成了横排字，跟真换上去的不是一个样子。
+        """
+        pai = str(pai or "")
+        if pai == self._pai:
+            return
+        self._pai = pai
+        for i in range(self.lie.count()):
+            xiang = self.lie.item(i)
+            ming = str(xiang.data(Qt.UserRole) or "")
+            xiang.setText(pai + ming)
+            zi = QtGui.QFont()
+            zi.setFamily(pai + ming)
+            zi.setPointSize(11)
+            xiang.setFont(zi)
+        self._shai(self.sou.text())
+
+    def _shai(self, ci):
+        """搜索框里打几个字就只剩含这几个字的（不分大小写），回到第一页"""
+        ci = str(ci or "").strip().lower()
+        self._liu = [
+            i for i in range(self.lie.count())
+            if not ci or ci in self.lie.item(i).text().lower()
+        ]
+        self._ye = 0
+        self._hua_ye()
+        if ci:
+            self.yulan_qing.emit()
+
+    def _zong_ye(self):
+        return max(1, (len(self._liu) + self.MEI_YE - 1) // self.MEI_YE)
+
+    def _hua_ye(self):
+        """只摆这一页的字体：翻页 = 换一批露头的项，行永远对齐在最上面"""
+        zong = self._zong_ye()
+        self._ye = max(0, min(int(self._ye), zong - 1))
+        qi = self._ye * self.MEI_YE
+        zai = set(self._liu[qi: qi + self.MEI_YE])
+        for i in range(self.lie.count()):
+            self.lie.item(i).setHidden(i not in zai)
+        self.lie.scrollToTop()
+        # 两组翻页条一起同步（上面一组、下面一组）
+        for shang, shu, xia in self._fan_zu:
+            shu.blockSignals(True)
+            shu.setRange(1, zong)
+            shu.setValue(self._ye + 1)
+            shu.blockSignals(False)
+            shang.setEnabled(self._ye > 0)
+            xia.setEnabled(self._ye < zong - 1)
+        # 底下那行提示顺手把总页数写上（翻页 / 换搜索词都跟着变）
+        self.shuo.setText(self.TI_WEN.format(zong=zong))
+        self._tiao_gao()
+
+    def _tiao_gao(self):
+        """列表高度照着这一页真摆出来的几行算 —— 不留一大块空的
+
+        每支字体用的字号一样、字形不一样，行高就参差；按「行数 × 一个行高」
+        钉死会空出半屏。这里把这一页每一行的高度加起来。
+        """
+        qi = self._ye * self.MEI_YE
+        gao = 6
+        for i in self._liu[qi: qi + self.MEI_YE]:
+            gao += int(self.lie.sizeHintForRow(i))
+        self.lie.setFixedHeight(max(60, gao))
+        # 面板是高是矮跟着走：翻到行数少的一页，窗口也别留空
+        if self.isVisible():
+            self.resize(self.KUAN, self.gao())
+
+    def _zuo_fan_ye_tiao(self, fan=False):
+        """造一组「上一页 / 第 x 页 / 下一页」
+
+        上下各摆一组（搜索框下、列表下），鼠标靠近哪头就在哪头翻。两组共用
+        同一个页码 state，同步在 _hua_ye 里做。
+
+        fan = 左右对调：下面那组把「下一页」摆在左边 —— 鼠标扫到最后一个
+        字体就停在左下角，顺手点的是往下翻，不用跨到右边去。
+        """
+        tiao = QtWidgets.QHBoxLayout()
+        tiao.setSpacing(6)
+        shang = QtWidgets.QPushButton("上一页")
+        xia = QtWidgets.QPushButton("下一页")
+        for an in (shang, xia):
+            an.setStyleSheet(_ys_ci_anniu())
+            an.setFocusPolicy(Qt.NoFocus)
+            an.setCursor(Qt.PointingHandCursor)
+        shang.clicked.connect(lambda _=False: self._fan(-1))
+        xia.clicked.connect(lambda _=False: self._fan(1))
+        # 页数是个能打字的小窗：显示第几页，点进去直接敲页码就跳过去
+        zi_shang = QtWidgets.QLabel("第")
+        zi_shang.setObjectName("YsgZitiShuo")
+        shu = QtWidgets.QSpinBox()
+        shu.setStyleSheet(_ys_shuzi())
+        shu.setAlignment(Qt.AlignCenter)
+        shu.setButtonSymbols(QtWidgets.QAbstractSpinBox.NoButtons)
+        shu.setKeyboardTracking(False)   # 打完回车 / 走人才跳，别敲一位就乱跳
+        shu.setFixedWidth(52)
+        shu.valueChanged.connect(self._tiao_ye)
+        zi_xia = QtWidgets.QLabel("页")
+        zi_xia.setObjectName("YsgZitiShuo")
+        tiao.addWidget(xia if fan else shang)
+        tiao.addStretch(1)
+        tiao.addWidget(zi_shang)
+        tiao.addWidget(shu)
+        tiao.addWidget(zi_xia)
+        tiao.addStretch(1)
+        tiao.addWidget(shang if fan else xia)
+        self._fan_zu.append((shang, shu, xia))
+        return tiao
+
+    def _tiao_ye(self, ye):
+        """页数窗里敲了页码：跳到那一页"""
+        xin = max(0, min(int(ye) - 1, self._zong_ye() - 1))
+        if xin == self._ye:
+            return
+        self.yulan_qing.emit()
+        self._ye = xin
+        self._hua_ye()
+
+    def _fan(self, bu):
+        """翻一页（+1 下一页 / -1 上一页）；翻之前先把画面上的预览撤掉"""
+        bu = int(bu)
+        if not bu:
+            return
+        xin = max(0, min(self._ye + bu, self._zong_ye() - 1))
+        if xin == self._ye:
+            return
+        self.yulan_qing.emit()
+        self._ye = xin
+        self._hua_ye()
+
+    def _miao_dao(self, xiang):
+        if xiang is None:
+            return
+        self.yulan.emit(str(xiang.data(Qt.UserRole) or xiang.text()))
+
+    def _dian_le(self, xiang):
+        if xiang is None:
+            return
+        self.xuan_hao.emit(str(xiang.data(Qt.UserRole) or xiang.text()))
+        self.close()
+
+    def _you_jian(self, dian):
+        """右键某一项：把它的字体名拷进剪贴板（不替换、不关面板）
+
+        竖排（@xxx）时显示的名字本来就带 @，拷出来直接能贴进 \\fn。
+        """
+        xiang = self.lie.itemAt(dian)
+        if xiang is None:
+            return
+        ming = str(xiang.text() or "").strip()
+        if not ming:
+            return
+        QtWidgets.QApplication.clipboard().setText(ming)
+        self.yulan_qing.emit()      # 复制完把画面上的预览撤掉
+        self.shuo.setText(f"已复制：{ming}")
+        QtCore.QTimer.singleShot(1200, self._ti_hui)
+
+    def _ti_hui(self):
+        """临时提示（已复制…）过一会儿回到原来那行"""
+        self.shuo.setText(self.TI_WEN.format(zong=self._zong_ye()))
+
+    def gao(self):
+        """面板实际该多高：按布局算（列表是整页钉死的，其余都是定高）"""
+        lay = self.layout()
+        try:
+            if lay is not None:
+                lay.activate()      # 先把刚改过的列表高度过进布局，量出来才准
+                return max(120, int(lay.sizeHint().height()) + 2)
+        except Exception:      # noqa
+            pass
+        return self.GAO
+
+    def tan_chu(self, dian):
+        """在 dian（屏幕坐标）处弹出来：右边放不下就往左挪，底下放不下就往上收"""
+        gao = self.gao()
+        try:
+            ping = QtGui.QGuiApplication.screenAt(dian)
+            if ping is None:
+                ping = QtGui.QGuiApplication.primaryScreen()
+            qu = ping.availableGeometry()
+        except Exception:      # noqa
+            qu = None
+        x, y = int(dian.x()), int(dian.y())
+        if qu is not None:
+            x = max(qu.left() + 4, min(x, qu.right() - self.KUAN - 4))
+            y = max(qu.top() + 4, min(y, qu.bottom() - gao - 4))
+        # 这次开软件期间拖过面板，就还弹在拖到的地方（只记在内存里，退了就忘）
+        if self.ZUO_HOU is not None:
+            x, y = int(self.ZUO_HOU[0]), int(self.ZUO_HOU[1])
+            if qu is not None:
+                # 换过分辨率也别整块跑到屏幕外：至少留一截能看见
+                x = max(qu.left() - self.KUAN + 80, min(x, qu.right() - 80))
+                y = max(qu.top(), min(y, qu.bottom() - 60))
+        self.setGeometry(x, y, self.KUAN, gao)
+        self.show()
+        self.raise_()
+        self.sou.setFocus()
+        self.sou.selectAll()
+
+    def mousePressEvent(self, shi):
+        """点面板本体的空白处也能拖着走（控件之间的缝、四周边距）"""
+        if shi.button() == Qt.LeftButton:
+            self._tuo_qi = shi.globalPos() - self.frameGeometry().topLeft()
+            return
+        super().mousePressEvent(shi)
+
+    def mouseMoveEvent(self, shi):
+        if self._tuo_qi is not None and (shi.buttons() & Qt.LeftButton):
+            self.move(shi.globalPos() - self._tuo_qi)
+            return
+        super().mouseMoveEvent(shi)
+
+    def mouseReleaseEvent(self, shi):
+        if self._tuo_qi is not None:
+            self._ji_zhu_wei()
+        self._tuo_qi = None
+        super().mouseReleaseEvent(shi)
+
+    def _ji_zhu_wei(self):
+        """拖完了把位置记下来：本次运行里再打开面板还摆在这儿"""
+        _ZitiMianban.ZUO_HOU = (int(self.x()), int(self.y()))
+
+    def eventFilter(self, dong, shi):
+        lei = shi.type()
+        # 面板上那些"不干活"的地方（标签、空隙）按住就能拖：面板上没有标题栏，
+        # 想让哪儿空着都能抓着挪，不用专门留一条把手
+        if isinstance(dong, QtWidgets.QLabel):
+            if lei == QtCore.QEvent.MouseButtonPress and \
+                    shi.button() == Qt.LeftButton:
+                self._tuo_qi = shi.globalPos() - self.frameGeometry().topLeft()
+                return True
+            if lei == QtCore.QEvent.MouseMove and self._tuo_qi is not None:
+                self.move(shi.globalPos() - self._tuo_qi)
+                return True
+            if lei == QtCore.QEvent.MouseButtonRelease:
+                if self._tuo_qi is not None:
+                    self._ji_zhu_wei()
+                self._tuo_qi = None
+                return True
+            return False
+        lie = getattr(self, "lie", None)
+        if lie is not None and dong is lie.viewport():
+            if lei == QtCore.QEvent.Leave:
+                self.yulan_qing.emit()
+            elif lei == QtCore.QEvent.Wheel:
+                # 滚轮 = 翻一整页（不再半行半行滚，滚完永远对不齐）
+                self._fan(1 if shi.angleDelta().y() < 0 else -1)
+                return True
+        elif dong is self.sou and lei == QtCore.QEvent.KeyPress:
+            if shi.key() == Qt.Key_PageDown:
+                self._fan(1)
+                return True
+            if shi.key() == Qt.Key_PageUp:
+                self._fan(-1)
+                return True
+        return super().eventFilter(dong, shi)
+
+    def hideEvent(self, shi):
+        super().hideEvent(shi)
+        self.yulan_qing.emit()
+
+    def keyPressEvent(self, shi):
+        if shi.key() == Qt.Key_Escape:
+            self.close()
+            return
+        if shi.key() == Qt.Key_PageDown:
+            self._fan(1)
+            return
+        if shi.key() == Qt.Key_PageUp:
+            self._fan(-1)
+            return
+        super().keyPressEvent(shi)
+
+
 class _ZimuWenbenKuang(QtWidgets.QPlainTextEdit):
     """字幕编辑框：一离开焦点就说一声「这一条改完了」（好去重写字幕文件）
 
@@ -3058,6 +3507,10 @@ class _ZimuWenbenKuang(QtWidgets.QPlainTextEdit):
 
     圈着一段数字时（比如 {\\pos(76,472)} 里的 472），滚轮上下就是加减这个数：
     上滚 +1、下滚 -1，按着 Shift 一次走 10 —— 改完还圈着它，能连着滚。
+
+    圈着 {\\fnBookman Old Style} 里的字体名时，滚轮上下就是换字体：上滚下一支、
+    下滚上一支，按着 Shift 一次跨 10 支，画面实时跟着变（字体名中间的空格算
+    名字的一部分，整段换，不会把 Bookman Old Style 切成两半）。
 
     回车 = 换到下一条字幕（列表往下走一行）；Shift + 回车 = 在这条字幕里换行
     （落一个 \\N 标签 + 真换行）。
@@ -3072,6 +3525,10 @@ class _ZimuWenbenKuang(QtWidgets.QPlainTextEdit):
     likai = pyqtSignal()
     xiayitiao = pyqtSignal()        # 回车：换到下一条字幕
     suoding_gaile = pyqtSignal(bool)   # 「锁定代码」开关变了一下（列表 / 时间轴跟着换显示）
+    # 字体面板里鼠标扫过某支字体：说一声「字体名 + 只改了那处名字的整行字幕文本」，
+    # 画面拿这份文本重画一遍（框里 / 文件里的字一个都不动）
+    ziti_yulan = pyqtSignal(str, str)
+    ziti_yulan_qing = pyqtSignal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -3117,6 +3574,27 @@ class _ZimuWenbenKuang(QtWidgets.QPlainTextEdit):
         self._zihao_ti_ji.setSingleShot(True)
         self._zihao_ti_ji.timeout.connect(self._zihao_ti.hide)
 
+        # 字体面板（右键叫出来）：点了才建，不用就不占东西
+        self._ziti_pan = None
+        self._ziti_pan_duan = None   # 面板打开那会儿锁住的名字段（起, 止）
+        self._ziti_pan_pai = ""      # 竖排前缀：\fn 里原来是 @xxx 时这里是 "@"
+
+    def _tan_ti(self, shuo):
+        """在框左上角闪一句小字（字号 / 字体名都走这儿）"""
+        # 上次可能被 setFixedWidth 锁过宽，先松开再按内容量
+        self._zihao_ti.setMinimumWidth(0)
+        self._zihao_ti.setMaximumWidth(16777215)
+        self._zihao_ti.setText(shuo)
+        self._zihao_ti.adjustSize()
+        # 字体名带空格、动不动十几个字：太宽就往框里收，别顶出边框
+        kuan = max(80, self.width() - 28)
+        if self._zihao_ti.width() > kuan:
+            self._zihao_ti.setFixedWidth(kuan)
+        self._zihao_ti.move(14, 10)
+        self._zihao_ti.show()
+        self._zihao_ti.raise_()
+        self._zihao_ti_ji.start(1200)
+
     def _tan_zihao_ti(self):
         """滚完字号在框左上角闪一下：「字号 20」「字号 100（最大）」"""
         shuo = f"字号 {self._zihao}"
@@ -3124,12 +3602,7 @@ class _ZimuWenbenKuang(QtWidgets.QPlainTextEdit):
             shuo += "（最大）"
         elif self._zihao <= ZIMU_BIANJI_ZIHAO_ZUI_XIAO:
             shuo += "（最小）"
-        self._zihao_ti.setText(shuo)
-        self._zihao_ti.adjustSize()
-        self._zihao_ti.move(14, 10)
-        self._zihao_ti.show()
-        self._zihao_ti.raise_()
-        self._zihao_ti_ji.start(1200)
+        self._tan_ti(shuo)
 
     def zihao(self):
         return self._zihao
@@ -3153,6 +3626,12 @@ class _ZimuWenbenKuang(QtWidgets.QPlainTextEdit):
         # 圈着数字：滚轮就是加减这个数（不按 Ctrl 的那一路）
         if not (jian & Qt.ControlModifier) and gun != 0:
             if self._gun_gai_shuzi(
+                1 if gun > 0 else -1, bool(jian & Qt.ShiftModifier)
+            ):
+                event.accept()
+                return
+            # 圈着 \fn 后面的字体名：滚轮换字体，画面马上跟着变
+            if self._gun_gai_ziti(
                 1 if gun > 0 else -1, bool(jian & Qt.ShiftModifier)
             ):
                 event.accept()
@@ -3189,6 +3668,214 @@ class _ZimuWenbenKuang(QtWidgets.QPlainTextEdit):
         self.setTextCursor(kuang)
         self.ensureCursorVisible()
         return True
+
+    def _ziti_duan(self):
+        """圈中的这段落在哪个 \\fn 的字体名里：返回 (名字起, 名字止, 名字)
+
+        \\fn 后面没有括号，字体名一直写到下一个反斜杠或 } 为止 —— 中间的空格
+        是名字的一部分（\\fnBookman Old Style 就是一整支字体），不能拿空格切。
+        圈住名字里任意一截都算：整段换掉再整段圈回去，不会换完剩下半截
+        「Old Style」。没圈、或者圈到标签 / 台词上，一律给 None。
+        """
+        kuang = self.textCursor()
+        if not kuang.hasSelection():
+            return None
+        qi = kuang.selectionStart()
+        zhi = kuang.selectionEnd()
+        wen = self.document().toPlainText()
+        if not (0 <= qi <= zhi <= len(wen)):
+            return None
+        # 往前找这一条里最近的那个反斜杠，路上碰到 { } 换行就说明不在标签里
+        # （圈的时候顺手把反斜杠也圈进去的，那就从它本身算起）
+        k = qi if (qi < len(wen) and wen[qi] == "\\") else qi - 1
+        while k >= 0 and wen[k] not in "\\{}\n\u2029":
+            k -= 1
+        if k < 0 or wen[k] != "\\":
+            return None
+        tou = wen[k : k + 10].lower()
+        if tou.startswith("\\fontname"):
+            qi_ming = k + 10
+        elif tou.startswith("\\fn"):
+            qi_ming = k + 3
+        else:
+            return None
+        # 字体名到下一个反斜杠 / } / 换行为止（空格、-、@ 全都算名字里的）
+        zhi_ming = qi_ming
+        while zhi_ming < len(wen) and wen[zhi_ming] not in "\\{}\n\u2029":
+            zhi_ming += 1
+        ming = wen[qi_ming:zhi_ming]
+        if not ming.strip():
+            return None
+        if qi < k or zhi > zhi_ming:
+            return None             # 圈到标签外头去了，这不是挑字体
+        return qi_ming, zhi_ming, ming
+
+    def _gun_gai_ziti(self, bu, da_bu):
+        """滚轮换圈中的字体名；换到了返回 True
+
+        圈着 \\fn 后面那段名字时，上滚换下一支、下滚换上一支，按 Shift 一次
+        跨 10 支。名字整段替换、整段圈回去，所以能连着滚；画面是实时跟着
+        文字刷的，滚一下当场就能看到那支字体长什么样。
+        """
+        duan = self._ziti_duan()
+        if not duan:
+            return False
+        qi, zhi, jiu = duan
+        men = _ziti_mingdan()
+        if not men:
+            return False
+        # 竖排写的 @字体：@ 不算名字，挑字体时脱掉，换完再戴回去
+        pai = ""
+        chun = jiu.strip()
+        if chun.startswith("@"):
+            pai, chun = "@", chun[1:]
+        k = None
+        for i, m in enumerate(men):
+            if m == chun:
+                k = i
+                break
+        if k is None:
+            # 现在写的不是系统里的名字（别名 / 旧写法）：按名字序插进去，
+            # 从插入点旁边接着滚，别一下子跳到名单头上
+            k = bisect.bisect_left(men, chun)
+            if bu < 0 and k > 0:
+                k -= 1
+        k = max(0, min(len(men) - 1, k + bu * (10 if da_bu else 1)))
+        xin = pai + men[k]
+        if xin == jiu.strip():
+            return True             # 滚到头了，也算处理过（别再滚框）
+        kuang = self.textCursor()
+        kuang.setPosition(qi)
+        kuang.setPosition(zhi, QtGui.QTextCursor.KeepAnchor)
+        kuang.insertText(xin)
+        kuang.setPosition(qi)
+        kuang.setPosition(qi + len(xin), QtGui.QTextCursor.KeepAnchor)
+        self.setTextCursor(kuang)
+        self.ensureCursorVisible()
+        self._tan_ti(f"字体 {men[k]}")
+        return True
+
+    # ---- 字体面板 ----
+    def _huan_ming_duan(self, qi, zhi, ming):
+        """把框里 [qi, zhi) 这段（\\fn 后面那截字体名）整段换成 ming"""
+        ming = str(ming or "").strip()
+        if not ming:
+            return
+        kuang = self.textCursor()
+        kuang.setPosition(int(qi))
+        kuang.setPosition(int(zhi), QtGui.QTextCursor.KeepAnchor)
+        kuang.insertText(ming)
+        kuang.setPosition(int(qi))
+        kuang.setPosition(int(qi) + len(ming), QtGui.QTextCursor.KeepAnchor)
+        self.setTextCursor(kuang)
+        self.ensureCursorVisible()
+
+    def _yulan_xin_wen(self, ming):
+        """预览用：只把 \\fn 后面那段名字换成 ming，拼出整行字幕文本
+
+        换的是「代码里那截名字」，不是整条字幕的字体 —— 标签管到哪儿、画面
+        就只变到哪儿。框里一个字都不动，这份文本只拿去画一遍。
+        """
+        duan = self._ziti_pan_duan
+        if not duan:
+            return ""
+        ming = str(ming or "").strip()
+        if not ming:
+            return ""
+        qi, zhi = int(duan[0]), int(duan[1])
+        xian = self.toPlainText()
+        if not (0 <= qi <= zhi <= len(xian)):
+            return ""
+        # 框里比字幕文本多着真换行（\N 后头跟的那个）：位置换算回去
+        wen = self.wenben()
+        qi_w = len(_kuang_chu(xian[:qi]))
+        zhi_w = len(_kuang_chu(xian[:zhi]))
+        if not (0 <= qi_w <= zhi_w <= len(wen)):
+            return ""
+        # 原来是竖排（@xxx）就预览竖排：名字带不带 @ 决定字躺不躺
+        if zhi_w - qi_w > 0 and wen[qi_w:qi_w + 1] == "@" and not ming.startswith("@"):
+            ming = "@" + ming
+        return wen[:qi_w] + ming + wen[zhi_w:]
+
+    def _yulan_fa(self, ming):
+        """面板里鼠标扫到一支字体：把「换好这一处名字的整行文本」说出去"""
+        xin = self._yulan_xin_wen(ming)
+        if xin:
+            self.ziti_yulan.emit(str(ming), xin)
+
+    def _ziti_pan_kai(self):
+        """右键「字体面板」：只在圈住了 \\fn 字体名时才开（不然没东西可换）"""
+        duan = self._ziti_duan()
+        if not duan:
+            self._tan_ti("先圈住 \\fn 后面的字体名")
+            return
+        # 面板一弹出来框就失焦了，选区会飘：把这一段的起止先锁死
+        self._ziti_pan_duan = (int(duan[0]), int(duan[1]))
+        if self._ziti_pan is None:
+            self._ziti_pan = _ZitiMianban(self.window())
+            self._ziti_pan.yulan.connect(self._yulan_fa)
+            self._ziti_pan.yulan_qing.connect(self.ziti_yulan_qing.emit)
+            self._ziti_pan.xuan_hao.connect(self._ziti_pan_xuan)
+        # 圈的那个名字原来是 @xxx（竖排）就把整个面板也摆成竖排：列表里名字
+        # 带 @、每支字体也按竖排那支画，扫过去预览的才是竖排字
+        jiu = str(duan[2] or "").strip()
+        self._ziti_pan_pai = "@" if jiu.startswith("@") else ""
+        self._ziti_pan.shezhi_pai(self._ziti_pan_pai)
+        # 贴着圈住的那段名字弹：就在这处代码旁边（下面放不开就翻到上面），
+        # 不再固定挂在框的右下角
+        dian = self._ziti_pan_dian(int(duan[0]))
+        self._ziti_pan.tan_chu(dian)
+
+    def _ziti_pan_dian(self, qi):
+        """圈住那处代码的屏幕坐标：面板贴在这儿弹"""
+        zan = QtGui.QTextCursor(self.textCursor())
+        kuang = QtGui.QTextCursor(zan)
+        kuang.setPosition(int(qi))
+        self.setTextCursor(kuang)
+        zi_qu = self.cursorRect()          # 这一段开头在视口里的位置
+        self.setTextCursor(zan)            # 光标 / 选区原样还回去
+        kuan = _ZitiMianban.KUAN
+        gao = _ZitiMianban.GAO
+        if self._ziti_pan is not None:
+            gao = self._ziti_pan.gao()
+        xia = self.viewport().mapToGlobal(
+            QtCore.QPoint(zi_qu.left(), zi_qu.bottom() + 4)
+        )
+        shang = self.viewport().mapToGlobal(
+            QtCore.QPoint(zi_qu.left(), zi_qu.top() - gao - 4)
+        )
+        try:
+            ping = QtGui.QGuiApplication.screenAt(xia)
+            if ping is None:
+                ping = QtGui.QGuiApplication.primaryScreen()
+            qu = ping.availableGeometry()
+        except Exception:      # noqa
+            qu = None
+        if qu is not None and xia.y() + gao > qu.bottom():
+            return shang               # 下头放不开：翻到代码上面
+        return xia
+
+    def _ziti_pan_xuan(self, ming):
+        """面板里点了一支字体：真换掉框里的名字（这一步才进撤销栈）"""
+        duan = self._ziti_pan_duan or self._ziti_duan()
+        pai = str(getattr(self, "_ziti_pan_pai", "") or "")
+        self._ziti_pan_duan = None
+        if not duan:
+            return
+        ming = str(ming or "").strip()
+        if pai and not ming.startswith(pai):
+            ming = pai + ming        # 原来是竖排的：换完还是竖排
+        self._huan_ming_duan(duan[0], duan[1], ming)
+        self.ziti_yulan_qing.emit()
+
+    def focusInEvent(self, shi):
+        super().focusInEvent(shi)
+        self._ziti_pan_guan()
+
+    def _ziti_pan_guan(self):
+        """字体面板收起来（预览跟着撤，字幕文字一个字都没动）"""
+        if self._ziti_pan is not None and self._ziti_pan.isVisible():
+            self._ziti_pan.close()
 
     def keyPressEvent(self, event):
         """回车 = 换到下一条字幕；Shift + 回车 = 在字幕里换行
@@ -3374,7 +4061,8 @@ class _ZimuWenbenKuang(QtWidgets.QPlainTextEdit):
         super().inputMethodEvent(event)
 
     def mousePressEvent(self, event):
-        """鼠标点到别处：不再是"连着敲"，候选先收起来"""
+        """鼠标点到别处：不再是"连着敲"，候选先收起来；字体面板也收掉"""
+        self._ziti_pan_guan()
         self._bc_qing_da()
         self._bc_guan()
         super().mousePressEvent(event)
@@ -3486,13 +4174,18 @@ class _ZimuWenbenKuang(QtWidgets.QPlainTextEdit):
         self.shezhi_suoding(not self._suoding)
 
     def contextMenuEvent(self, event):
-        """右键：框本来那几项照旧，末尾再加一条「锁定代码」"""
+        """右键：框本来那几项照旧；只有圈住 \\fn 字体名时才多一项「字体面板」"""
         cai = self.createStandardContextMenu()
+        # 圈住了 \fn 后面的字体名才出这一项 —— 平时右键里根本没有它
+        if self._ziti_duan() is not None:
+            cai.addSeparator()
+            zi_ti = cai.addAction("字体面板")
+            # 菜单这会儿还在 exec_ 的嵌套循环里，等它关掉再弹面板
+            zi_ti.triggered.connect(
+                lambda _=False: QtCore.QTimer.singleShot(0, self._ziti_pan_kai)
+            )
         cai.addSeparator()
-        xiang = cai.addAction(
-            "解锁代码（把藏起来的代码显示出来）" if self._suoding
-            else "锁定代码（藏起代码，只留台词）"
-        )
+        xiang = cai.addAction("锁定代码")
         xiang.setCheckable(True)
         xiang.setChecked(bool(self._suoding))
         xiang.triggered.connect(lambda _=False: self._qiehuan_suoding())
@@ -6947,6 +7640,8 @@ class ZimuBianjiMianban(QtWidgets.QSplitter):
     shishi_yanse = pyqtSignal(object)       # 调色板里拖着的临时颜色（还没点确定）
     yao_yidong = pyqtSignal(int)            # 列表里 Alt+↑ / Alt+↓：选中的行整批挪一格
     suoding_gaile = pyqtSignal(bool)        # 「锁定代码」开关变了（时间轴那边跟着换显示）
+    ziti_yulan = pyqtSignal(int, str, str)  # 字体面板扫过某支字体：第几条 + 字体名 + 换了名字的整行文本
+    ziti_yulan_qing = pyqtSignal()          # 预览撤掉（鼠标挪开 / 面板关掉）
 
     LIE = ("#", "开始时间", "结束时间", "字/秒", "样式", "说话人", "文本")
     LIE_ZHEN = ("#", "开始帧", "结束帧", "字/秒", "样式", "说话人", "文本")
@@ -7048,6 +7743,9 @@ class ZimuBianjiMianban(QtWidgets.QSplitter):
         self.kuang.xiayitiao.connect(self._xia_yi_tiao)
         # 「锁定代码」开关一变：列表里的文本列当场重写一遍，再往外说一声
         self.kuang.suoding_gaile.connect(self._suoding_bian)
+        # 字体面板扫字体：画面那边拿它做临时预览（带上「现在编辑第几条」）
+        self.kuang.ziti_yulan.connect(self._ziti_yulan_fa)
+        self.kuang.ziti_yulan_qing.connect(self.ziti_yulan_qing.emit)
         # 上排那些按钮得能看到编辑框里选中了哪一段（选了就只改那一段）
         self.gongjulan.shezhi_wenben_kuang(self.kuang)
         xia_bu.addWidget(self.kuang, 1)
@@ -7685,6 +8383,12 @@ class ZimuBianjiMianban(QtWidgets.QSplitter):
         self.shezhi_xuan_zhong(xia)
         self.xuan_zhong.emit(xia)
         self.zimu_qi_tiao.emit(int(self._zimu[xia][0]))
+
+    def _ziti_yulan_fa(self, ming, xin_wen):
+        """字体面板扫过某支字体：往外说「第几条 + 换了这处名字的整行文本」"""
+        if self._xu < 0:
+            return
+        self.ziti_yulan.emit(int(self._xu), str(ming), str(xin_wen))
 
     def _wenben_bian(self):
         """编辑区里打字 -> 实时往后传（不重建列表，只改这一条）"""

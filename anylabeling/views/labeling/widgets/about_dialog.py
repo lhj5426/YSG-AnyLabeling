@@ -241,53 +241,12 @@ class AboutDialog(QDialog):
         popup.show_popup(self.parent, copy_msg=msg)
 
     def check_for_updates(self):
-        """Handle user-initiated update check"""
-        if self._cached_update_info:
-            if self._cached_update_info["has_update"]:
-                self.show_update_dialog(self._cached_update_info)
-            else:
-                popup = Popup(
-                    self.tr("No Updates Available"),
-                    self.parent,
-                    icon=new_icon_path("copy-green", "svg"),
-                )
-                popup.show_popup(self.parent)
-            return
-
-        # If no cache, perform new check with error reporting
-        update_info = check_for_updates_sync(timeout=10)
-        if update_info:
-            self._cached_update_info = update_info
-            if update_info["has_update"]:
-                self.show_update_dialog(update_info)
-            else:
-                popup = Popup(
-                    self.tr("No Updates Available"),
-                    self.parent,
-                    icon=new_icon_path("copy-green", "svg"),
-                )
-                popup.show_popup(self.parent)
-        else:
-            popup = Popup(
-                self.tr("Check update failed"),
-                self.parent,
-                icon=new_icon_path("error", "svg"),
-            )
-            popup.show_popup(self.parent)
+        """自维护魔改版，已禁用更新检查，不发任何网络请求"""
+        return
 
     def check_updates_in_background(self):
-        """Check for updates in background when dialog opens"""
-
-        def update_check_thread():
-            update_info = check_for_updates_sync(timeout=5)
-            if update_info and update_info["has_update"]:
-                self._cached_update_info = update_info
-                QTimer.singleShot(
-                    0, lambda: self.show_update_dialog(update_info)
-                )
-
-        thread = threading.Thread(target=update_check_thread, daemon=True)
-        thread.start()
+        """自维护魔改版，已禁用后台更新检查，不发任何网络请求"""
+        return
 
     def show_update_dialog(self, update_info):
         """Show update available dialog with Markdown support"""

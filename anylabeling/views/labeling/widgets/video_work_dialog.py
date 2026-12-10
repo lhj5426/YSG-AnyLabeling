@@ -14699,6 +14699,11 @@ class VideoWorkDialog(QtWidgets.QDialog):
         self._jie_ji = ({}, None)     # ({(文字, 样式, 边距): 解析结果}, 样式表)
         # 画面字幕上一帧发下去的签名：一模一样就不重发（见 _shuaxin_huamian_zimu）
         self._huamian_zimu_qian = None
+        # 字体面板里鼠标扫过某支字体时的临时预览：只把第 N 条的字幕文本换成
+        # 「\fn 后面那段名字改掉」的那一版再画，别的字一个不动（数据不动，
+        # 不进撤销栈，鼠标一挪开就按原文重画）
+        self._ziti_yulan_xu = -1
+        self._ziti_yulan_wen = None
         self._jie_ji_shii = 0       # 解析缓存重建世代（样式表换了就 +1，进签名）
         # 画面列宽度：左边那一列按画面比例贴着来，左右不留黑边（省出来的给右栏）。
         # 改分栏这个动作一律延到下一轮事件循环，不在 resize 里直接动（会打架）。
@@ -17857,6 +17862,11 @@ class VideoWorkDialog(QtWidgets.QDialog):
         self.bianji_mianban.shishi_yanse.connect(self._shoudao_shishi_yanse)
         # 列表里 Alt+↑ / Alt+↓ = 整批挪字幕行（照 AEG 的 Move line up / down）
         self.bianji_mianban.yao_yidong.connect(self._yidong_zimu_hang)
+        # 字体面板里鼠标扫过某支字体：画面当场按「只换 \fn 那段名字」的文本重画
+        self.bianji_mianban.ziti_yulan.connect(self._shoudao_ziti_yulan)
+        self.bianji_mianban.ziti_yulan_qing.connect(
+            self._shoudao_ziti_yulan_qing
+        )
         return self.bianji_mianban
 
     # --------------------------------------------------------------
@@ -19964,6 +19974,10 @@ class VideoWorkDialog(QtWidgets.QDialog):
             # 列表里这份是空的（编辑框被清空）就画空的，不能拿原文顶上 ——
             # 不然清空文字以后画面上还挂着原来的台词，怎么删都删不掉
             wen = str(wenben or "")
+            # 字体面板正扫着字体：这一条改用预览那份文本解析（只换了 \fn
+            # 后面那段名字），解析结果进指纹，画面当场跟着变
+            if self._ziti_yulan_wen and i == self._ziti_yulan_xu:
+                wen = self._ziti_yulan_wen
             # 解析结果按（文字, 样式, 边距）缓存：播放中同一条每帧都来一遍，
             # 重解纯属白费；缓存里 hang / gs 只读，不会被人改
             jian_jie = (
@@ -21667,6 +21681,28 @@ class VideoWorkDialog(QtWidgets.QDialog):
         self.shezhi_mianban.zhuangtai_shezhi(
             hua + ("，SRT / ASS 已重写" if xie else "")
         )
+
+    def _shoudao_ziti_yulan(self, xu, ming, xin_wen):
+        """字体面板扫过某支字体：第 xu 条临时按 xin_wen 这份文本画一遍
+
+        文本是编辑框那边算好的「只把 \\fn 后面那段名字换掉」的整行字幕，
+        不是整条都换字体 —— 标签管到哪儿、就只变到哪儿（跟真换掉一模一样）。
+        """
+        xin_wen = str(xin_wen or "")
+        if not xin_wen:
+            self._shoudao_ziti_yulan_qing()
+            return
+        self._ziti_yulan_xu = int(xu)
+        self._ziti_yulan_wen = xin_wen
+        self._shuaxin_huamian_zimu()
+
+    def _shoudao_ziti_yulan_qing(self):
+        """鼠标离开字体面板 / 面板关掉：预览撤掉，画面回到原来的字体"""
+        if self._ziti_yulan_wen is None:
+            return
+        self._ziti_yulan_xu = -1
+        self._ziti_yulan_wen = None
+        self._shuaxin_huamian_zimu()
 
     def _shoudao_zimu_zhengzai_gai(self, xu, wenben):
         """字幕编辑区正在打字：把这一版文字落到选中的每一行，不重建列表、不写盘
