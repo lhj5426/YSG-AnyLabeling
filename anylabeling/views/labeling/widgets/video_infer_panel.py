@@ -5393,6 +5393,7 @@ class ShuohuaCaoweiDialog(QtWidgets.QDialog):
     """
 
     baocun = pyqtSignal(object)     # 点「确定」：把这份槽位配置递给外面写文件
+    duqu = pyqtSignal()             # 点「读取颜色和样式」：让外面从字幕里捞回来
 
     def __init__(self, pei, yang_men=None, parent=None):
         super().__init__(parent)
@@ -5449,22 +5450,33 @@ class ShuohuaCaoweiDialog(QtWidgets.QDialog):
             self.xia.append(xia)
         wai.addLayout(wang, 1)
 
-        tishi = QtWidgets.QLabel("修改后点确定保存，取消则不保存")
+        tishi = QtWidgets.QLabel(
+            "修改后点确定保存，取消则不保存\n"
+            "颜色代码清掉之后想再改一轮：点「读取颜色和样式」从字幕里读回来"
+        )
         tishi.setStyleSheet(_ys_biao_ti())
         wai.addWidget(tishi)
 
         an = QtWidgets.QHBoxLayout()
         an.addStretch(1)
+        duqu = QtWidgets.QPushButton("读取颜色和样式")
+        duqu.setStyleSheet(_ys_ci_anniu())
+        duqu.setToolTip(
+            "从时间轴上的字幕里读回「说话人 + 样式」绑定，填进这 12 个槽位\n"
+            "按字幕顺序扫：同一个人同一个样式只占一个槽位，谁先出现谁在前\n"
+            "读完点「确定」才存；不点确定、直接取消就还是原来的配置"
+        )
         quxiao = QtWidgets.QPushButton("取消")
         quxiao.setStyleSheet(_ys_ci_anniu())
         queding = QtWidgets.QPushButton("确定")
         queding.setStyleSheet(_ys_zhu_anniu())
-        for x in (quxiao, queding):
+        for x in (duqu, quxiao, queding):
             x.setFixedHeight(26)
             x.setMinimumWidth(72)
             an.addWidget(x)
         wai.addLayout(an)
 
+        duqu.clicked.connect(self.duqu.emit)
         quxiao.clicked.connect(self.reject)
         queding.clicked.connect(self._queding)
 
@@ -5804,6 +5816,7 @@ class YangshiBianjiDialog(QtWidgets.QDialog):
     shanchu = pyqtSignal(str)       # 「删除样式」：要删的样式名，交给外面去删
     chexiao = pyqtSignal()          # 这个窗口里按了 Ctrl+Z：转给工作台去撤字幕
     chongzuo = pyqtSignal()         # Ctrl+Y
+    caowei_duqu = pyqtSignal()      # 槽位窗口里点了「读取颜色和样式」：转给工作台去读字幕
 
     def __init__(self, ziduan, parent=None, ziti_men=None,
                  jizhun=None, ziti_gongchang=None, yang_men=None,
@@ -6270,6 +6283,9 @@ class YangshiBianjiDialog(QtWidgets.QDialog):
         dlg = ShuohuaCaoweiDialog(pei.get("caowei"), self._yang_men, self)
         self._caowei_chuang = dlg
         dlg.baocun.connect(self._cun_caowei_peizhi)
+        # 「读取颜色和样式」：这个窗口拿不到字幕数据，转给工作台去读，
+        # 读完再回到这个窗口填进去（见 video_work_dialog._duqu_shuohua_caowei）
+        dlg.duqu.connect(self.caowei_duqu.emit)
         dlg.finished.connect(
             lambda _=0: setattr(self, "_caowei_chuang", None)
         )

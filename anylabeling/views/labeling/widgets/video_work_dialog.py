@@ -173,6 +173,11 @@ JIEMIAN_TIANZI_BILI = "jiemian/tianzi_bili"           # 记住田字下排左右
 JIEMIAN_TIANZI_SHANG = "jiemian/tianzi_shang"         # 记住田字上排左右两块的宽度
 JIEMIAN_TIANZI_XIA_GAO = "jiemian/tianzi_xia_gao"     # 旧版田字里时间轴那块的高度（留着兼容老配置）
 JIEMIAN_TIANZI_XIAN = "jiemian/tianzi_xian"           # 田字四条线：上竖线,下竖线,左横线,右横线（像素）
+# 「块间隔帧」：A / D / T 贴边对齐时留出的帧数。正数 = 往左（时间更早），
+# 负数 = 往右（时间更晚），0 = 可丁可卯贴上去（老行为）
+JIEMIAN_JIANGE_A = "dazhou/jiange_a"                  # A：本块尾贴下一块头时留几帧
+JIEMIAN_JIANGE_D = "dazhou/jiange_d"                  # D：本块头贴上一块尾时留几帧
+JIEMIAN_JIANGE_T = "dazhou/jiange_t"                  # T：下一块头贴本块尾时留几帧
 # 四块区域：内部名 / 右键菜单上那一行字 / 记在 gongzuotai.ini 的哪一项
 CENG_CANG_JIAN = (
     ("shipin", "隐藏视频区域", JIEMIAN_CANG_SHIPIN),
@@ -3633,6 +3638,54 @@ def _jiexi_ass(wenben):
         # 画面里叠字幕也直接拿这一串去认（要去干净文字用 _ass_chun_wen）
         zimu.append((qi, zhi, wen.strip()))
     return zimu
+
+
+def _du_kuai_jiange():
+    """读「块间隔帧」三档（A / D / T 各一个）；没配 / 读坏了都给 0
+
+    存在 gongzuotai.ini 的 [dazhou] 段（键见 JIEMIAN_JIANGE_*）。
+    正数 = 往左（时间更早），负数 = 往右（更晚），0 = 可丁可卯贴上去。
+    """
+    ji = {"a": 0, "d": 0, "t": 0}
+    try:
+        pei = buju_qsettings()
+        for ming, jian in (
+            ("a", JIEMIAN_JIANGE_A),
+            ("d", JIEMIAN_JIANGE_D),
+            ("t", JIEMIAN_JIANGE_T),
+        ):
+            zhi = pei.value(jian, None)
+            if zhi is None or str(zhi).strip() == "":
+                continue
+            try:
+                ji[ming] = int(zhi)
+            except (TypeError, ValueError):
+                pass
+    except Exception:  # noqa
+        return {"a": 0, "d": 0, "t": 0}
+    return ji
+
+
+def _cun_kuai_jiange(ji):
+    """存「块间隔帧」；哪一项是 0 就把那条键直接抹掉（ini 干净，不写废话）"""
+    try:
+        pei = buju_qsettings()
+        for ming, jian in (
+            ("a", JIEMIAN_JIANGE_A),
+            ("d", JIEMIAN_JIANGE_D),
+            ("t", JIEMIAN_JIANGE_T),
+        ):
+            try:
+                zhi = int((ji or {}).get(ming) or 0)
+            except (TypeError, ValueError):
+                zhi = 0
+            if zhi == 0:
+                pei.remove(jian)
+            else:
+                pei.setValue(jian, zhi)
+        pei.sync()
+    except Exception as cuowu:  # noqa
+        logger.error(f"块间隔帧存不进去：{cuowu}")
 
 
 def _du_gao_ji():
@@ -8182,6 +8235,7 @@ class ShijianZhou(QtWidgets.QWidget):
     shuangji_zimu = pyqtSignal(int)         # 双击某块字幕 -> 第几条（外面切到「字幕编辑」并开打）
     qiepian = pyqtSignal()                  # 右键菜单「以时间轴切片」-> 外面按现在的块 + 框选区域截图
     qiepian_shezhi = pyqtSignal()           # 右键菜单「切片设置」-> 外面弹设置框
+    kuai_jiange = pyqtSignal()              # 右键菜单「块间隔帧设置」-> 外面弹设置框
     yanse_xuan = pyqtSignal(object)         # 右键「提取选中字幕块的颜色」-> 带选中下标走⑨单条那路
     yanse_quan = pyqtSignal()               # 空白处右键「批量提取字幕颜色」-> 走⑨全量那路
     shuohua_fenpei = pyqtSignal()           # 空白处右键「用颜色设置样式和说话人」-> 外面弹预览框
@@ -8565,10 +8619,12 @@ class ShijianZhou(QtWidgets.QWidget):
         self.zimu_nuo.emit(gai)
         return True
 
-    def jin_tie(self, fangxiang):
+    def jin_tie(self, fangxiang, jiange=0):
         """把选中的那一条字幕块的边紧贴到相邻块的边上
 
         fangxiang=+1：块尾贴到下一块的块头；fangxiang=-1：块头贴到上一块的块尾。
+        jiange = 块间隔帧：对齐点往前让开几帧（正数往左 / 更早，负数往右 / 更晚，
+                 0 = 可丁可卯贴上去）。见右键「块间隔帧设置」。
         多选时每一块各贴各的（选中几块就贴几块）。邻块按开始时间认（内部列表
         顺序不一定排好），贴完会倒挂或者不够一帧宽的那一块跳过，别的照贴。
         """
@@ -8593,11 +8649,21 @@ class ShijianZhou(QtWidgets.QWidget):
             lin = paixu[wei]
             qi, zhi, wen = self._zimu[xu]
             if fangxiang > 0:
+                # A：本块尾贴下一块头 + 间隔（正数往右 = 尾巴往后延，块加长；
+                # 跟 D 一个直觉：正数都是"让这一块更长 / 两块挨得更紧"）
                 zhi = int(self._zimu[lin][0])
+                if jiange:
+                    # 间隔是按「帧」算的，得按帧号挪，不能拿毫秒直接减帧数
+                    zhen = ms_tou_zhen(zhi, fps, wei=False) + int(jiange)
+                    zhi = zhen_tou_ms(zhen, fps, wei=False)
                 if zhi < qi + jian:
                     continue
             else:
+                # D：本块头 = 上一块尾 - 间隔
                 qi = int(self._zimu[lin][1])
+                if jiange:
+                    zhen = ms_tou_zhen(qi, fps, wei=True) - int(jiange)
+                    qi = zhen_tou_ms(zhen, fps, wei=True)
                 if qi > zhi - jian:
                     continue
             if (qi, zhi) == self._zimu[xu][:2]:
@@ -8611,11 +8677,13 @@ class ShijianZhou(QtWidgets.QWidget):
         self.zimu_nuo.emit(gai)
         return True
 
-    def tie_xiayikuai_tou(self):
+    def tie_xiayikuai_tou(self, jiange=0):
         """把**下一块的开头**拉到当前块的结尾（A 是反过来：挪当前块的尾巴）
 
         A：当前块尾 <- 下一块头（当前块变长 / 变短）
         T：下一块头 <- 当前块尾（下一块往前挪 / 往后挪）
+        jiange = 块间隔帧：下一块头 = 本块尾 - 间隔（正数往左 / 更早，负数往右 /
+                 更晚，0 = 贴死）。见右键「块间隔帧设置」。
         多选时每一块各管各的下一块。邻块按开始时间找（内部列表顺序不一定排
         好）；拉完下一块不够一帧宽、或者头跑到自己尾巴后面去了，那一块跳过。
         """
@@ -8641,6 +8709,10 @@ class ShijianZhou(QtWidgets.QWidget):
             _qi, zhi_ben, _w = self._zimu[xu]
             qi_lin, zhi_lin, wen_lin = self._zimu[lin]
             xin_qi = int(zhi_ben)
+            if jiange:
+                # 本块尾那一帧的下一帧 = 下一块头，再往左让 jiange 帧
+                zhen = ms_tou_zhen(xin_qi, fps, wei=True) + 1 - int(jiange)
+                xin_qi = zhen_tou_ms(zhen, fps, wei=False)
             if xin_qi > zhi_lin - jian:
                 continue        # 拉过来以后下一块还不够一帧宽（或者倒挂了）
             if xin_qi == int(qi_lin):
@@ -11863,6 +11935,7 @@ class ShijianZhou(QtWidgets.QWidget):
         a_yangshi_yanse = None
         a_yangshi_fen_gui = None
         a_meitiao_fen_gui = None
+        a_jiange = None
         a_yin_gui = a_jia_gui = a_xian_gui = None
         a_zhi_qian = a_zhi_hou = None
         a_he_xuan_gui = a_he_zheng_gui = a_chaifen = None
@@ -12026,7 +12099,9 @@ class ShijianZhou(QtWidgets.QWidget):
         # 切片两项：跟时间轴上有没有块无关都能进设置；没块时不给切
         a_qie = cai.addAction("以时间轴切片")
         a_qie.setEnabled(bool(self._zimu))
-        a_shezhi = cai.addAction("切片设置…")
+        a_shezhi = cai.addAction("切片设置")
+        # 打轴 A / D / T 贴边对齐时留几帧（正数往左 = 更早，负数往右 = 更晚）
+        a_jiange = cai.addAction("块间隔帧设置")
         # 缩略图开关：有片子才给点（只开字幕时没东西可抽）
         a_suolvetu = cai.addAction("显示缩略图")
         a_suolvetu.setCheckable(True)
@@ -12107,6 +12182,8 @@ class ShijianZhou(QtWidgets.QWidget):
             self.qiepian.emit()
         elif dian_xuan is a_shezhi:
             self.qiepian_shezhi.emit()
+        elif dian_xuan is a_jiange:
+            self.kuai_jiange.emit()
         elif dian_xuan is a_suolvetu:
             self.shezhi_suolvetu(not self._suolvetu_kai)
         if callable(self.dian_weizhi):
@@ -12769,6 +12846,96 @@ class BianjuDuiqiDialog(QtWidgets.QDialog):
         else:
             zhi["an"] = int(SHUOHUA_DUIQI_MOREN["an"])
         return zhi
+
+
+class KuaiJiangeDialog(QtWidgets.QDialog):
+    """「块间隔帧设置」：A / D / T 贴边对齐时各让开几帧
+
+    字幕轴是横的：左边 = 更早，右边 = 更晚。所以这里的数跟视觉一致：
+    正数 = 往左（对齐点提前），负数 = 往右（往后推），0 = 可丁可卯贴上去。
+    三个键各配一个数，互不影响。非模态：开着它照样能按 A / D / T 试。
+    """
+
+    baocun = pyqtSignal(object)     # 点「确定」：{"a":…, "d":…, "t":…} 交给外面写 ini
+    gaile = pyqtSignal(object)      # 窗口里改了一个数：先让 A / D / T 当场照新值对齐
+
+    def __init__(self, ji, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("块间隔帧设置")
+        self.setModal(False)        # 非模态：开着照样能打轴试手感
+        self.setWindowFlags(self.windowFlags() | Qt.WindowMinimizeButtonHint)
+        self.setAttribute(Qt.WA_DeleteOnClose, True)
+        self.setMinimumWidth(420)
+        self._ji = {"a": 0, "d": 0, "t": 0}
+        self._ji.update({k: int(v or 0) for k, v in dict(ji or {}).items()
+                         if k in self._ji})
+
+        zong = QtWidgets.QVBoxLayout(self)
+        zong.setContentsMargins(14, 12, 14, 12)
+        zong.setSpacing(10)
+
+        shuo = QtWidgets.QLabel(
+            "A 正数字幕块往右扩展 负数往左缩减\n"
+            "DT正数字幕块往左扩展 负数往右缩减"
+        )
+        shuo.setWordWrap(True)
+        zong.addWidget(shuo)
+
+        wang = QtWidgets.QGridLayout()
+        wang.setHorizontalSpacing(10)
+        wang.setVerticalSpacing(8)
+        self.shuzi = {}
+        for i, (jian, ming, shuo_ming) in enumerate((
+            ("a", "A", "当前块尾贴下一块头"),
+            ("d", "D", "当前块头贴上一块尾"),
+            ("t", "T", "下一块头贴当前块尾"),
+        )):
+            biao = QtWidgets.QLabel(f"{jian.upper()}：{shuo_ming}")
+            wang.addWidget(biao, i, 0)
+            kuang = QtWidgets.QSpinBox()
+            kuang.setRange(-120, 120)
+            kuang.setValue(int(self._ji.get(jian) or 0))
+            kuang.setFixedWidth(80)
+            kuang.setSuffix(" 帧")
+            fang = (
+                "正数 = 往右（更晚，块加长），负数 = 往左（更早，块缩短）"
+                if jian == "a" else
+                "正数 = 往左（更早），负数 = 往右（更晚）"
+            )
+            kuang.setToolTip(
+                fang + "，0 = 贴死\n"
+                "这个数只影响按这个键对齐的时候，别的键不受影响"
+            )
+            wang.addWidget(kuang, i, 1)
+            # 改一下就立刻生效：窗口开着能接着按 A / D / T 试手感
+            # （不点确定就不写 ini，取消还是原来的值）
+            kuang.valueChanged.connect(lambda _=0: self.gaile.emit(self.jieguo()))
+            self.shuzi[jian] = kuang
+        wang.setColumnStretch(0, 1)
+        zong.addLayout(wang)
+
+        an = QtWidgets.QHBoxLayout()
+        an.addStretch(1)
+        qu = QtWidgets.QPushButton("取消")
+        qu.setStyleSheet(_ys_ci_anniu())
+        ding = QtWidgets.QPushButton("确定")
+        ding.setStyleSheet(_ys_zhu_anniu())
+        for x in (qu, ding):
+            x.setFixedHeight(26)
+            x.setMinimumWidth(80)
+            an.addWidget(x)
+        zong.addLayout(an)
+        qu.clicked.connect(self.reject)
+        ding.clicked.connect(self._queding)
+
+    def jieguo(self):
+        """现在这三个数：{"a":…, "d":…, "t":…}"""
+        return {jian: int(kuang.value()) for jian, kuang in self.shuzi.items()}
+
+    def _queding(self):
+        """点确定：把三个数交出去写 ini，再关窗"""
+        self.baocun.emit(self.jieguo())
+        self.accept()
 
 
 class JianbianZiKuang(QtWidgets.QDialog):
@@ -18041,6 +18208,7 @@ class VideoWorkDialog(QtWidgets.QDialog):
         self.shijianzhou.kuang_xuan.connect(self._shoudao_kuang_xuan_kuai)
         self.shijianzhou.qiepian.connect(self._qiepian_yi_shijianzhou)
         self.shijianzhou.qiepian_shezhi.connect(self._qiepian_shezhi_kuang)
+        self.shijianzhou.kuai_jiange.connect(self._kai_kuai_jiange)
         # 「锁定代码」：字幕编辑区那边一开关，时间轴上的块跟着只摆台词
         self.bianji_mianban.suoding_gaile.connect(
             self.shijianzhou.shezhi_suoding_daima
@@ -18892,13 +19060,49 @@ class VideoWorkDialog(QtWidgets.QDialog):
             self.shijianzhou.shezhi_kuai_bian(qi_ms=self._tou_ms())
         elif dongzuo == "R":
             self.shijianzhou.shezhi_kuai_bian(zhi_ms=self._wei_ms())
-        elif dongzuo == "A":
-            self.shijianzhou.jin_tie(1)
-        elif dongzuo == "D":
-            self.shijianzhou.jin_tie(-1)
-        elif dongzuo == "T":
-            # 跟 A 相反：A 是把当前块的尾巴挪过去，T 是把下一块的头拉过来
-            self.shijianzhou.tie_xiayikuai_tou()
+        elif dongzuo in ("A", "D", "T"):
+            # 贴边对齐前取一次「块间隔帧」：正数让对齐点往左（更早）几帧，负数
+            # 往右（更晚），0 就是贴死。窗口开着改数时先照窗口里的临时值来
+            ji = getattr(self, "_jiange_dangqian", None) or _du_kuai_jiange()
+            if dongzuo == "A":
+                self.shijianzhou.jin_tie(1, ji["a"])
+            elif dongzuo == "D":
+                self.shijianzhou.jin_tie(-1, ji["d"])
+            else:
+                self.shijianzhou.tie_xiayikuai_tou(ji["t"])
+
+    def _kai_kuai_jiange(self):
+        """时间轴右键「块间隔帧设置」：弹非模态小窗，配 A / D / T 各让开几帧
+
+        窗口开着照样能按 A / D / T 试手感；点「确定」才写进 gongzuotai.ini
+        （dazhou/jiange_a、jiange_d、jiange_t 三条；0 就把键抹掉）。
+        """
+        jiu = getattr(self, "_jiange_chuang", None)
+        if jiu is not None:
+            jiu.showNormal()
+            jiu.raise_()
+            jiu.activateWindow()
+            return
+        dlg = KuaiJiangeDialog(_du_kuai_jiange(), self)
+        self._jiange_chuang = dlg
+        # 窗口里改数：先让 A / D / T 当场照新值对齐（不写盘，点确定才存）
+        dlg.gaile.connect(
+            lambda ji: setattr(self, "_jiange_dangqian", dict(ji))
+        )
+        dlg.baocun.connect(_cun_kuai_jiange)
+        dlg.finished.connect(
+            lambda _=0: self._guan_kuai_jiange()
+        )
+        dlg.show()
+
+    def _guan_kuai_jiange(self):
+        """块间隔帧窗口关了：临时值作废，A / D / T 回到 ini 里存的那份
+
+        点确定的话 _cun_kuai_jiange 已经把新值写进去了（baocun 在 accept 之前
+        发），所以这儿清掉临时值正好读到新值；点取消就回到原来的数。
+        """
+        self._jiange_chuang = None
+        self._jiange_dangqian = None
 
     def _zai_zimu_liebiao(self, duixiang):
         """这一下按键是不是发生在「字幕列表」（下块那个深色列表）里"""
@@ -21111,22 +21315,78 @@ class VideoWorkDialog(QtWidgets.QDialog):
             pass
         zi["shad"] = 0.0
 
+    def _caowei_kuang(self):
+        """现在开着的「设置说话人+样式」槽位窗口（没开给 None）
+
+        这个窗口是样式编辑器弹出来的，实例挂在样式编辑器上 —— 不是挂在
+        shezhi_mianban 上（那边去拿永远拿不到，窗口就不会跟着刷新）。
+        """
+        bianji = getattr(self, "_yangshi_chuang", None)
+        if bianji is None:
+            return None
+        return getattr(bianji, "_caowei_chuang", None)
+
+    def _duqu_shuohua_caowei(self):
+        """槽位窗口点了「读取颜色和样式」：从字幕里把绑定读回那 12 个槽位
+
+        跑完一遍「用颜色设置样式和说话人」，颜色代码就清掉了，没法照着颜色
+        再分第二轮；但每条字幕上已经写着说话人（shuo）和样式（yang）。这儿按
+        字幕顺序扫一遍，同一个「说话人 + 样式」只占一个槽位，谁先出现谁排在
+        前面，最多 12 个（第 13 个往后本来就没有快捷键）。
+        读到的只填进开着的那个窗口，不写盘 —— 那边点「确定」才存。
+        """
+        chuang = self._caowei_kuang()
+        if chuang is None:
+            return
+        zimu = self.zimu_mianban.zimu_liebiao()
+        fu_men = self._zimu_fu_ji
+        if len(fu_men) != len(zimu):
+            fu_men = self._zimu_fujia(zimu)
+        cao = []
+        jian = set()
+        for i in range(len(zimu)):
+            fu = fu_men[i] if i < len(fu_men) else {}
+            shuo = str(fu.get("shuo") or "").strip()
+            yang = str(fu.get("yang") or "").strip() or "Default"
+            if not shuo and yang == "Default":
+                continue                # 还没绑过的行：不算
+            k = (shuo, yang)
+            if k in jian:
+                continue                # 同一个人 + 同一个样式：只占一个槽位
+            jian.add(k)
+            cao.append({"shuohua": shuo, "yangshi": yang})
+            if len(cao) >= SHUOHUA_CAOWEI:
+                break
+        if not cao:
+            self.shezhi_mianban.zhuangtai_shezhi(
+                "字幕里还没绑过说话人 / 样式 —— 先跑一遍「用颜色设置样式和说话人」"
+            )
+            return
+        chuang.chong_tian(cao)          # 不足 12 个它自己补空
+        self.shezhi_mianban.zhuangtai_shezhi(
+            f"从字幕读到 {len(cao)} 组说话人 + 样式，点「确定」才保存"
+        )
+
     def _xie_hui_caowei(self, xin):
         """把分组结果写回「设置说话人+样式」那 12 个槽位
 
-        xin = [{"shuohua":…, "yangshi":…}, …]，从槽位1 往后排；后面没被占到的
-        槽位保持原样。样式编辑器那个槽位窗口要是开着，同步刷新一遍。
+        xin = [{"shuohua":…, "yangshi":…}, …]，从槽位1 往后排。12 个槽位整份重写：
+        本次没占到的（组数不到 12）一律清空 —— 「设置说话人+样式」那边显示的
+        永远就是最近这一次分组的结果，不留上一部片子的旧值。
+        样式编辑器那个槽位窗口要是开着，同步刷新一遍。
         """
         try:
             pei = du_zidonghua_peizhi()
-            cao = [dict(x) for x in (pei.get("caowei") or [])]
-            while len(cao) < SHUOHUA_CAOWEI:
-                cao.append({"shuohua": "", "yangshi": "Default"})
-            for i, x in enumerate(list(xin or [])[:SHUOHUA_CAOWEI]):
-                cao[i] = {
+            cao = [
+                {
                     "shuohua": str((x or {}).get("shuohua") or ""),
                     "yangshi": str((x or {}).get("yangshi") or "Default"),
                 }
+                for x in list(xin or [])[:SHUOHUA_CAOWEI]
+            ]
+            # 组数不到 12：后面几个槽位清空（不留上一次的旧名字 / 旧样式）
+            while len(cao) < SHUOHUA_CAOWEI:
+                cao.append({"shuohua": "", "yangshi": "Default"})
             pei["caowei"] = cao[:SHUOHUA_CAOWEI]
             if not xie_zidonghua_peizhi(pei):
                 self.shezhi_mianban.zhuangtai_shezhi("槽位配置写不进去")
@@ -21134,7 +21394,7 @@ class VideoWorkDialog(QtWidgets.QDialog):
         except Exception as cuowu:  # noqa
             logger.error(f"槽位配置写不回去：{cuowu}")
             return
-        chuang = getattr(self.shezhi_mianban, "_caowei_chuang", None)
+        chuang = self._caowei_kuang()
         if chuang is not None:
             try:
                 chuang.chong_tian(pei["caowei"])
@@ -21523,6 +21783,8 @@ class VideoWorkDialog(QtWidgets.QDialog):
         # 还能接着撤销那个行为）
         dlg.chexiao.connect(self._chexiao)
         dlg.chongzuo.connect(self._chongzuo)
+        # 槽位窗口「读取颜色和样式」：转过来从字幕里读（窗口自己拿不到字幕）
+        dlg.caowei_duqu.connect(self._duqu_shuohua_caowei)
         dlg.queren.connect(
             # 名字每一趟都现取：点过「应用」之后这条就叫新名字了，接着点
             # 「确定」是改它，不是又新建一条
