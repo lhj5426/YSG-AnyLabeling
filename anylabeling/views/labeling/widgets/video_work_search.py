@@ -65,10 +65,11 @@ PEI_ZHENGZE = "zhengze"             # 使用正则表达式
 PEI_HULVE_ZHUSHI = "hulve_zhushi"   # 忽略注释
 PEI_HULVE_TEXIAO = "hulve_texiao"   # 忽略特效标签
 PEI_LAN = "lan"                     # 在哪一栏里找：0 文本 1 样式 2 说话人
-PEI_FANWEI = "fanwei"               # 0 所有行 / 1 所选行
+PEI_FANWEI = "fanwei"               # 0 所有行 / 1 所选行 / 2 所选行及其后续
 PEI_XUAN_PIPEI = "pipei"            # 0 匹配项 / 1 不匹配
 PEI_XUAN_MOSHI = "moshi"            # 0 精确匹配 / 1 包含 / 2 正则表达式
 PEI_XUAN_DONGZUO = "dongzuo"        # 0 设为所选 / 1 加入 / 2 移出 / 3 取交集
+                                    # 4 所选行及其后续
 PEI_XUAN_DUIHUA = "duihua"          # 「选择」：匹配对话行
 PEI_XUAN_ZHUSHI = "zhushi"          # 「选择」：匹配注释行
 LISHI_ZUIDA = 20                    # 查找 / 替换的历史最多记几条（多了挤掉最早的）
@@ -111,22 +112,40 @@ def _cun_zhi(jian, zhi):
         pass
 
 
+def _jie_jing(wen):
+    r"""历史项里的换行写法折叠：\N 后跟的真换行 / 字面 \n 都算一个 \N"""
+    wen = str(wen or "").replace("\r\n", "\n").replace("\r", "\n")
+    return wen.replace("\\N\n", "\\N").replace("\\N\\n", "\\N")
+
+
 def _du_lishi(jian):
     """读历史列表（存的时候是一条一条写的，读回来可能是张表，也可能就一条）"""
     zhi = _du_zhi(jian, [])
     if zhi is None:
         return []
     if isinstance(zhi, str):
-        return [zhi] if zhi else []
+        zhi = [zhi]
     try:
-        return [str(x) for x in zhi if str(x)]
+        wen = [_jie_jing(x) for x in zhi if str(x)]
     except TypeError:
-        return [str(zhi)]
+        wen = [_jie_jing(zhi)]
+    # 折叠后可能有重复（\N\n 和 \N 变成同一条），去重保序
+    jian_seen = set()
+    chu = []
+    for x in wen:
+        if x not in jian_seen:
+            jian_seen.add(x)
+            chu.append(x)
+    return chu
 
 
 def _jia_lishi(jian, wen):
-    """把一个新词插到历史最前面（已有的先挪走，最多留 LISHI_ZUIDA 条）"""
-    wen = str(wen or "")
+    r"""把一个新词插到历史最前面（已有的先挪走，最多留 LISHI_ZUIDA 条）
+
+    历史里只留干净的写法：\N 后头不管跟的是真换行还是字面 \n，一律折叠成一个
+    \N。从编辑区复制来的词带换行，不折在这里下拉里就会反复冒出 \N\n。
+    """
+    wen = _jie_jing(wen)
     if not wen:
         return
     jiu = [x for x in _du_lishi(jian) if x != wen]
@@ -167,6 +186,19 @@ def _zheng_dao_bo(dui, wei):
     return len(dui)
 
 
+def _xie_ru(wen):
+    r"""「替换为」落进字幕的样子：字幕里只有 \N 一种换行
+
+    \N 原样写进去。外面粘来的换行归成 \N；\N 后头跟的 \n 或换行符都是同一处
+    换行的旧写法，合并掉 —— 不然替换一个「\N + 空白」会叠成两个换行。
+    """
+    wen = str(wen or "").replace("\r\n", "\n").replace("\r", "\n")
+    wen = wen.replace("\\N\\n", "\\N")
+    wen = wen.replace("\\N\n", "\\N")
+    wen = wen.replace("\\n", "\\N")
+    return wen.replace("\n", "\\N")
+
+
 def zhao_pipei(wenben, chazhao, qufen=False, zhengze=False, jingque=False,
                hulve_texiao=False, congyi=0):
     """在 wenben 里从 congyi 往后找一个匹配；返回 (开始, 结束) 或 None
@@ -203,6 +235,7 @@ def zhao_pipei(wenben, chazhao, qufen=False, zhengze=False, jingque=False,
             return None
         qi, zhi = 0, len(wen)
     else:
+        # 普通文本查找：字幕里 \N 就是字面两个字符，直接找（照 AEG）
         if qufen:
             k = wen.find(zhao, congyi)
         else:
@@ -228,7 +261,7 @@ def huan_yiduan(wenben, qi, zhi, xin):
 
 
 def _tihuan_moban(wen):
-    """「替换为」那一栏 -> re.sub 能吃的模板
+    r"""「替换为」那一栏 -> re.sub 能吃的模板
 
     勾了「使用正则表达式」时，替换串会被当成模板解析，反斜杠后面跟错东西就算
     非法转义 —— 写 {\pos(75,705)} 直接报 bad escape。字幕里这种写法满地都是，
@@ -401,7 +434,7 @@ class SuoSuoDialog(QtWidgets.QDialog):
         self._q = QIAN_ZHUI["huan" if self._huan else "zhao"]
         self._pipei = None      # 上次命中的 (行号, 开始, 结束)；"替换下一个"靠它
         self._huan_le = 0       # 替换模式：这个窗口里已经换掉几处（底部提示行用）
-        self._qian_pei = None   # 上一次算提示行时的查找条件（变了就把上面那个清零）
+        self._zui_hou = None     # 上次按的是「查找」还是「替换」：提示行说哪一句
         self.setWindowTitle("替换" if self._huan else "查找")
         self.setModal(False)    # 非模态：开着照样能操作视频工作台
         # 三个窗口要能同时开着：给个最小化按钮，用不上的时候收走
@@ -459,7 +492,9 @@ class SuoSuoDialog(QtWidgets.QDialog):
         zuo.addWidget(self.he_lan)
 
         # ---- 限制 ----
-        self.he_fanwei = _danxuan_zu("限制", ("所有行", "所选行"), pai=2)
+        self.he_fanwei = _danxuan_zu(
+            "限制", ("所有行", "所选行", "所选行及其后续"), pai=2
+        )
         zuo.addWidget(self.he_fanwei)
 
         # ---- 右边那排按钮 ----
@@ -512,7 +547,33 @@ class SuoSuoDialog(QtWidgets.QDialog):
                 yiyang.returnPressed.connect(self._huan_xiayige)
 
         self._shuaxin_tishi()
+        # 「已替换几处」只在用户真改了查找条件时清零：挂到鼠标键盘这些操作上。
+        # 以前是每次刷新拿整套条件比对，内部重填下拉、重建字幕列表都可能让它
+        # 短暂对不上，把刚换出来的数字又清成 0 —— 提示行就成了死的。
+        for an in (self.gou_qufen, self.gou_zhengze,
+                   self.gou_zhushi, self.gou_texiao):
+            an.toggled.connect(self._tiao_jian_gai_le)
+        for zu in (self.he_lan, self.he_fanwei):
+            for an in zu.an_men:
+                an.toggled.connect(self._tiao_jian_gai_le)
+        yiyang_kuang = self.chazhao_kuang.lineEdit()
+        if yiyang_kuang is not None:
+            # textEdited 只认手打的字，程序里 setText 不算
+            yiyang_kuang.textEdited.connect(self._tiao_jian_gai_le)
         _gua_chexiao(self)      # 焦点在这个窗口里也能 Ctrl+Z 撤工作台的字幕
+
+    def _tiao_jian_gai_le(self, *_):
+        """查找条件被改了：已替换那个计数从头算"""
+        self._huan_le = 0
+        self._zui_hou = None
+        self._shuaxin_tishi()
+
+    def _ti_shi_cuo(self, wen, xiang=""):
+        """出错就说在窗口底部那行 + 工作台状态栏，不弹框（连着换不打断）"""
+        self.ti_shi.setText(str(wen))
+        self._zhuren.ss_zhuangtai(
+            f"{wen}：{xiang}" if xiang else str(wen)
+        )
 
     # ----------------------------------------------------------------
     def yi_tihuan(self):
@@ -561,10 +622,20 @@ class SuoSuoDialog(QtWidgets.QDialog):
 
     def _qu_peizhi(self):
         """把界面上现在这一套收成一个字典"""
+        chazhao = str(self.chazhao_kuang.currentText() or "")
+        # 查找串跟替换串一个口径：\N 后面跟的真换行 / 小写 \n 都是同一处换行的
+        # 旧写法，归成一个 \N。历史项、从编辑区复制来的都带这个，不归一会 0 条。
+        # 正则里 \n 有自己的意思，不动。
+        tihuan = ("" if self.tihuan_kuang is None
+                  else str(self.tihuan_kuang.currentText() or ""))
+        # 替换串同一口径：\N 后跟的真换行 / 小写 \n 并成一个 \N。取配置时就归一，
+        # 存历史才不会把带换行的旧值又写回去（下拉里选旧项也会当场归一）。
+        if not self.gou_zhengze.isChecked():
+            chazhao = _xie_ru(chazhao)
+            tihuan = _xie_ru(tihuan)
         return {
-            "chazhao": str(self.chazhao_kuang.currentText() or ""),
-            "tihuan": ("" if self.tihuan_kuang is None
-                       else str(self.tihuan_kuang.currentText() or "")),
+            "chazhao": chazhao,
+            "tihuan": tihuan,
             "qufen": self.gou_qufen.isChecked(),
             "zhengze": self.gou_zhengze.isChecked(),
             "hulve_zhushi": self.gou_zhushi.isChecked(),
@@ -583,13 +654,28 @@ class SuoSuoDialog(QtWidgets.QDialog):
         _cun_zhi(self._q + PEI_FANWEI, pei["fanwei"])
 
     def _jian_bi_you(self, pei):
-        """按"限制 = 所选行"算出来的那一批行号；不限就是 None"""
-        if pei["fanwei"] != 1:
-            return None
-        xuan = self._zhuren.ss_xuan_hang()
-        if len(xuan) < 2:
-            return None         # 只选中一条不算"所选行"（照 AEG）
-        return set(int(x) for x in xuan)
+        """按"限制"算出来的那一批行号；不限就是 None
+
+        fanwei=1「所选行」：只认选中两条以上（照 AEG）。
+        fanwei=2「所选行及其后续」：从所选里最靠前那条起，一直到末尾；一条都
+        没选就拿现在编辑的那条当起点（跟时间平移里的「所选行及其后续」一个意思）。
+        """
+        if pei["fanwei"] == 1:
+            xuan = self._zhuren.ss_xuan_hang()
+            if len(xuan) < 2:
+                return None         # 只选中一条不算"所选行"（照 AEG）
+            return set(int(x) for x in xuan)
+        if pei["fanwei"] == 2:
+            zong = len(self._zhuren.ss_hang_men())
+            xuan = [int(x) for x in self._zhuren.ss_xuan_hang()]
+            if not xuan:
+                dang = int(self._zhuren.ss_dangqian())
+                if dang < 0:
+                    return None
+                xuan = [dang]
+            qi = max(0, min(xuan))
+            return set(range(qi, zong))
+        return None
 
     def _suan_pipei(self, pei):
         """照现在这套条件把整份字幕数一遍，返回命中的行号表（按顺序）"""
@@ -612,15 +698,13 @@ class SuoSuoDialog(QtWidgets.QDialog):
         return hao
 
     def _shuaxin_tishi(self, dangqian=None):
-        """底部提示行：找到几条 / 当前第几（替换模式再多一句已替换几处）"""
+        """底部提示行：刚按的查找就报「找到几条 / 当前第几」，刚按的替换就报「已替换几处」
+
+        两种话不能拼在一起 —— 「找到 0 条，已替换 91 处」读起来像自相矛盾
+        （其实是一个换完就没了、另一个是累计换过的）。替换窗口里也有「查找
+        下一个」，所以按上一步干的活儿决定说哪一句。
+        """
         pei = self._qu_peizhi()
-        # 查找条件一变，已替换那个计数就从头算（换了个词，攒的数没意义了）
-        zhi = (pei["chazhao"], pei["qufen"], pei["zhengze"],
-               pei["hulve_zhushi"], pei["hulve_texiao"],
-               pei["lan"], pei["fanwei"])
-        if zhi != self._qian_pei:
-            self._qian_pei = zhi
-            self._huan_le = 0
         if not pei["chazhao"]:
             self.ti_shi.setText("")
             return
@@ -629,15 +713,20 @@ class SuoSuoDialog(QtWidgets.QDialog):
         except re.error:
             self.ti_shi.setText("正则表达式写错了")
             return
+        if self._huan and self._zui_hou == "huan":
+            # 替换模式：只报换了几处；一处还没换时先说能换多少
+            if self._huan_le:
+                self.ti_shi.setText(f"已替换 {self._huan_le} 处")
+            else:
+                self.ti_shi.setText(f"可以替换 {len(hao)} 条")
+            return
         if dangqian is None:
             dangqian = self._zhuren.ss_dangqian()
         di = 0
         if dangqian is not None and int(dangqian) in hao:
             di = hao.index(int(dangqian)) + 1
         shuo = f"找到 {len(hao)} 条"
-        if self._huan:
-            shuo += f"，已替换 {self._huan_le} 处"
-        elif di:
+        if di:
             shuo += f"，当前第 {di} 条"
         self.ti_shi.setText(shuo)
 
@@ -710,6 +799,7 @@ class SuoSuoDialog(QtWidgets.QDialog):
         wen = str(hang[xu][LAN_JIAN[pei["lan"]]] or "")
         if not (0 <= qi < zhi <= len(wen)):
             return None
+        # \N 就是字面两个字符，直接比；正则也原样比
         yi = wen[qi:zhi]
         if pei["zhengze"]:
             biao = re.compile(
@@ -717,11 +807,12 @@ class SuoSuoDialog(QtWidgets.QDialog):
             )
             if biao.fullmatch(yi) is None:
                 return None
-        elif pei["qufen"]:
-            if yi != pei["chazhao"]:
+        else:
+            if pei["qufen"]:
+                if yi != pei["chazhao"]:
+                    return None
+            elif yi.lower() != pei["chazhao"].lower():
                 return None
-        elif yi.lower() != pei["chazhao"].lower():
-            return None
         return (xu, qi, zhi)
 
     def _zhao_xiayige(self):
@@ -732,7 +823,7 @@ class SuoSuoDialog(QtWidgets.QDialog):
         try:
             jieguo = self._zhao_yige()
         except re.error as cuowu:
-            self._zhuren.ss_tishi("正则表达式写错了", str(cuowu))
+            self._ti_shi_cuo("正则表达式写错了", str(cuowu))
             return
         if jieguo is None:
             self._zhuren.ss_zhuangtai(f"没找到「{pei['chazhao']}」")
@@ -741,6 +832,7 @@ class SuoSuoDialog(QtWidgets.QDialog):
         self._ji_peizhi(pei)
         _jia_lishi(PEI_CHAZHAO, pei["chazhao"])
         self._shuaxin_lishi()
+        self._zui_hou = "zhao"
         self._shuaxin_tishi(jieguo[0])
         self._zhuren.ss_zhuangtai(
             f"第 {jieguo[0] + 1} 条：找到「{pei['chazhao']}」"
@@ -755,13 +847,30 @@ class SuoSuoDialog(QtWidgets.QDialog):
             return qi
         jian = LAN_JIAN[pei["lan"]]
         jiu = str(hang[xu][jian] or "")
+        zhao = pei["chazhao"]
         if pei["zhengze"]:
-            biao = re.compile(pei["chazhao"], 0 if pei["qufen"] else re.IGNORECASE)
-            xin = biao.sub(_tihuan_moban(pei["tihuan"]), jiu[qi:zhi], count=1)
+            biao = re.compile(zhao, 0 if pei["qufen"] else re.IGNORECASE)
+            m = biao.search(jiu, max(0, qi))
+            if m is None:
+                return qi
+            qi, zhi = m.start(), m.end()
+            xin = m.expand(_tihuan_moban(_xie_ru(pei["tihuan"])))
         else:
-            xin = pei["tihuan"]
-        xin_wen = huan_yiduan(jiu, qi, zhi, xin)
-        self._zhuren.ss_gai(jian, [(xu, xin_wen)])
+            # 从这一处往后重新找一遍（换行也当 \N 算），找到就换掉
+            m = zhao_pipei(
+                jiu, zhao, qufen=pei["qufen"],
+                hulve_texiao=pei["hulve_texiao"], congyi=max(0, qi),
+            )
+            if m is None:
+                m = zhao_pipei(
+                    jiu, zhao, qufen=pei["qufen"],
+                    hulve_texiao=pei["hulve_texiao"],
+                )
+            if m is None:
+                return qi
+            qi, zhi = m
+            xin = _xie_ru(pei["tihuan"])
+        self._zhuren.ss_gai(jian, [(xu, jiu[:qi] + xin + jiu[zhi:])])
         return qi + len(xin)
 
     def _huan_xiayige(self):
@@ -775,7 +884,7 @@ class SuoSuoDialog(QtWidgets.QDialog):
             if jieguo is None:
                 jieguo = self._zhao_yige()
         except re.error as cuowu:
-            self._zhuren.ss_tishi("正则表达式写错了", str(cuowu))
+            self._ti_shi_cuo("正则表达式写错了", str(cuowu))
             return
         if jieguo is None:
             self._zhuren.ss_zhuangtai(f"没找到「{pei['chazhao']}」")
@@ -793,6 +902,7 @@ class SuoSuoDialog(QtWidgets.QDialog):
         _jia_lishi(self._q + PEI_TIHUAN, pei["tihuan"])
         self._shuaxin_lishi()
         self._huan_le += 1
+        self._zui_hou = "huan"
         self._shuaxin_tishi(jieguo[0])
         self._zhuren.ss_zhuangtai(
             f"第 {jieguo[0] + 1} 条：替换了「{pei['chazhao']}」"
@@ -805,13 +915,14 @@ class SuoSuoDialog(QtWidgets.QDialog):
             return
         hang = self._zhuren.ss_hang_men()
         if not hang:
-            self._zhuren.ss_tishi("替换", "还没有字幕")
+            self._ti_shi_cuo("还没有字幕")
             return
         jian = LAN_JIAN[pei["lan"]]
         suoding = self._jian_bi_you(pei)
         xuan_jiu = self._zhuren.ss_xuan_hang()      # 换之前选了哪几条，换完还选着
         xiugai = []
         zong = 0
+        zhao_dao = 0        # 命中几处（换完跟原来一样的也算，好说实话）
         try:
             for i, yi in enumerate(hang):
                 if suoding is not None and i not in suoding:
@@ -823,11 +934,15 @@ class SuoSuoDialog(QtWidgets.QDialog):
                     biao = re.compile(
                         pei["chazhao"], 0 if pei["qufen"] else re.IGNORECASE
                     )
-                    xin, ci = biao.subn(_tihuan_moban(pei["tihuan"]), jiu)
+                    xin, ci = biao.subn(
+                        _tihuan_moban(_xie_ru(pei["tihuan"])), jiu
+                    )
                 else:
                     xin = jiu
                     ci = 0
                     wei = 0
+                    # 「替换为」里写的 \N 就是换行，跟单条替换一个口径
+                    tian = _xie_ru(pei["tihuan"])
                     while True:
                         m = zhao_pipei(
                             xin, pei["chazhao"], qufen=pei["qufen"],
@@ -835,18 +950,24 @@ class SuoSuoDialog(QtWidgets.QDialog):
                         )
                         if m is None:
                             break
-                        xin = huan_yiduan(xin, m[0], m[1], pei["tihuan"])
-                        wei = m[0] + len(pei["tihuan"])
+                        qi_, zhi_ = m
+                        xin = huan_yiduan(xin, qi_, zhi_, tian)
+                        wei = qi_ + len(tian)
                         ci += 1
+                zhao_dao += ci
                 if ci > 0 and xin != jiu:
                     xiugai.append((i, xin))
                     zong += ci
         except re.error as cuowu:
-            self._zhuren.ss_tishi("正则表达式写错了", str(cuowu))
+            self._ti_shi_cuo("正则表达式写错了", str(cuowu))
             return
         if not xiugai:
+            self._zui_hou = "huan"
             self._shuaxin_tishi()
-            self._zhuren.ss_tishi("替换", "没有找到匹配")
+            if zhao_dao > 0:
+                self._zhuren.ss_zhuangtai("换完跟原来一样，没改动")
+            else:
+                self._zhuren.ss_zhuangtai("没有找到匹配")
             return
         self._zhuren.ss_gai(jian, xiugai)
         # 整表重建会把选中冲掉（只剩最后动过的那条），换回原来选的那批
@@ -857,9 +978,10 @@ class SuoSuoDialog(QtWidgets.QDialog):
         self._shuaxin_lishi()
         self._pipei = None
         self._huan_le += zong
+        self._zui_hou = "huan"
         self._shuaxin_tishi()
-        self._zhuren.ss_tishi(
-            "替换", f"换了 {zong} 处，动了 {len(xiugai)} 条字幕"
+        self._zhuren.ss_zhuangtai(
+            f"替换完成：换了 {zong} 处，动了 {len(xiugai)} 条字幕"
         )
 
 
@@ -966,7 +1088,8 @@ class XuanZeDialog(QtWidgets.QDialog):
         you.addWidget(self.he_leixing)
         self.he_dongzuo = _danxuan_zu(
             "动作",
-            ("设为所选", "加入所选", "移出所选", "选中与所选之交集"),
+            ("设为所选", "加入所选", "移出所选", "选中与所选之交集",
+             "所选行及其后续"),
             pai=1,
         )
         you.addWidget(self.he_dongzuo)
@@ -1146,6 +1269,7 @@ class XuanZeDialog(QtWidgets.QDialog):
 
         只做客选，不往右边那几个输入框里写东西 —— 要按文字挑还是照原来那样
         自己敲。说话人列选了几个 + 样式列选了几个，都算上。
+        右侧「动作」五项照走：设为 / 加入 / 移出 / 交集 / 所选行及其后续。
         """
         if getattr(self, "_zai_tian", False):
             return          # 正在填清单，不是用户点的
@@ -1170,6 +1294,27 @@ class XuanZeDialog(QtWidgets.QDialog):
             if str(yi["shuo"] or "").strip() in shuo
             or str(yi["yang"] or "").strip() in yang
         ]
+        dong = _zhi_zhong(self.he_dongzuo.an_men)
+        try:
+            jiu = {int(x) for x in self._zhuren.ss_xuan_hang()}
+        except Exception:       # noqa
+            jiu = set()
+        pipei = set(xin)
+        if dong == 0:
+            xin = pipei
+        elif dong == 1:
+            xin = jiu | pipei
+        elif dong == 2:
+            xin = jiu - pipei
+        elif dong == 4:
+            # 所选行及其后续：从原来的所选里最靠前那条起；没选就拿当前编辑行
+            qi = min(jiu) if jiu else int(self._zhuren.ss_dangqian())
+            if qi < 0:
+                qi = 0
+            xin = {i for i in pipei if i >= qi}
+        else:
+            xin = jiu & pipei
+        xin = sorted(xin)
         self._zhuren.ss_she_xuan(xin)
         self.ti_shi.setText(f"选中了 {len(xin)} 行")
 
@@ -1259,6 +1404,13 @@ class XuanZeDialog(QtWidgets.QDialog):
             xin = jiu | pipei
         elif pei["dongzuo"] == 2:
             xin = jiu - pipei
+        elif pei["dongzuo"] == 4:
+            # 所选行及其后续：从最靠前的那条起一直选到末尾（不管匹配结果）
+            hang = self._zhuren.ss_hang_men()
+            qi = min(jiu) if jiu else int(self._zhuren.ss_dangqian())
+            if qi < 0:
+                qi = 0
+            xin = set(range(max(0, qi), len(hang)))
         else:
             xin = jiu & pipei
 

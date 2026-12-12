@@ -3608,7 +3608,7 @@ def _jiexi_srt(wenben):
                                   pi.group(3), pi.group(4))
         zhi = _shi_fen_miao_hao_ms(pi.group(5), pi.group(6),
                                    pi.group(7), pi.group(8))
-        zimu.append((qi, zhi, "\n".join(hang[1:]).strip()))
+        zimu.append((qi, zhi, "\\N".join(hang[1:]).strip()))
     return zimu
 
 
@@ -3631,7 +3631,7 @@ def _jiexi_ass(wenben):
               + int(m1.group(3))) * 1000 + int(m1.group(4)) * 10
         zhi = (int(m2.group(1)) * 3600 + int(m2.group(2)) * 60
                + int(m2.group(3))) * 1000 + int(m2.group(4)) * 10
-        wen = bu[9].replace("\\N", "\n").replace("\\n", "\n")
+        wen = bu[9].replace("\\n", "\\N")
         # 带 \1fg(hui) 的是发光线 —— 现在它是**真的一条字幕**（设渐变发光时就
         # 生成好了，见 _faguang_wenben），照样列进列表，不再像以前那样跳过。
         # 原样留着 {\pos(75,705)} 这些行内标签：编辑区要照着 ASS 显示全代码，
@@ -4002,6 +4002,42 @@ def _jia_biaoqian(wen, biao):
     if pi:
         return "{" + pi.group(1) + biao + "}" + wen[pi.end():]
     return "{" + biao + "}" + wen
+
+
+def _r_hou_te_xiao(wen):
+    r"""行首那块里的特效串：去掉定位 / 动画 / 绘图，只留描边颜色发光那些
+
+    \pos / \move / \fad / \clip / \p 只管位置和进出，\r 后面再写一遍会打架。
+    """
+    pi = re.match(r"^\{([^{}]*)\}", str(wen or ""))
+    if not pi:
+        return ""
+    nei = re.sub(
+        r"\\(?:fade|fad|pos|move|org|iclip|clip|p)\d*(?:\([^)]*\))?",
+        "",
+        pi.group(1),
+    )
+    return nei.strip()
+
+
+def _bu_r_hou_te_xiao(wen, texiao):
+    r"""每个 {\r...} 和每个 \N 后面都重写一份特效
+
+    \r 是"恢复样式"，\N 是换行 —— 这两处之后字都会丢掉前面的渐变 / 描边 /
+    发光，各自补一块，第二行照样有效果。
+    """
+    if not texiao:
+        return str(wen or "")
+    s = re.sub(
+        r"\{[^}]*\\r[^}]*\}",
+        lambda m: m.group(0) + "{" + texiao + "}",
+        str(wen or ""),
+    )
+    return re.sub(
+        r"\\N(?!\{)",
+        lambda m: m.group(0) + "{" + texiao + "}",
+        s,
+    )
 
 
 def _qu_biaoqian_li(wen, *zhengs):
@@ -8242,6 +8278,7 @@ class ShijianZhou(QtWidgets.QWidget):
     shuohua_fen_gui = pyqtSignal()          # 空白处右键「按说话人分轨道」-> 外面重排行号
     yangshi_fen_gui = pyqtSignal()          # 空白处右键「按样式分轨道」
     meitiao_fen_gui = pyqtSignal()          # 空白处右键「每条字幕一个轨道」
+    shijian_fen_gui = pyqtSignal()          # 右键「按时间分轨」
     yangshi_kuai_yanse = pyqtSignal()       # 空白处右键「用样式设置字幕块颜色」-> 按每条字幕的 Style 取色
     hebing_gui = pyqtSignal()               # 空白处右键「合并到一条轨道」-> 外面收回第 1 轨
     hebing_xuan_gui = pyqtSignal(object)    # 选中块右键「合并到一条轨道（选中块）」
@@ -11935,6 +11972,7 @@ class ShijianZhou(QtWidgets.QWidget):
         a_yangshi_yanse = None
         a_yangshi_fen_gui = None
         a_meitiao_fen_gui = None
+        a_shijian_fen_gui = None
         a_jiange = None
         a_yin_gui = a_jia_gui = a_xian_gui = None
         a_zhi_qian = a_zhi_hou = None
@@ -12048,6 +12086,9 @@ class ShijianZhou(QtWidgets.QWidget):
             # 一条字幕一条轨道：互不遮挡，逐条核对时好用
             a_meitiao_fen_gui = cai.addAction("每条字幕一个轨道")
             a_meitiao_fen_gui.setEnabled(bool(self._zimu))
+            # 同一时间的块各占一轨（渐变发光拆出来的那种），不同时间复用轨道
+            a_shijian_fen_gui = cai.addAction("按时间分轨")
+            a_shijian_fen_gui.setEnabled(bool(self._zimu))
             # 反过来：全收回第 1 轨（分完轨觉得空轨太多、想还原成一条）
             a_hebing_gui = cai.addAction("合并到一条轨道")
             a_hebing_gui.setEnabled(bool(self._zimu))
@@ -12170,6 +12211,8 @@ class ShijianZhou(QtWidgets.QWidget):
             self.yangshi_fen_gui.emit()
         elif dian_xuan is a_meitiao_fen_gui:
             self.meitiao_fen_gui.emit()
+        elif dian_xuan is a_shijian_fen_gui:
+            self.shijian_fen_gui.emit()
         elif dian_xuan is a_hebing_gui:
             self.hebing_gui.emit()
         elif dian_xuan is a_jianbian:
@@ -12945,6 +12988,8 @@ class JianbianZiKuang(QtWidgets.QDialog):
     外面做。确定后调 biaoqian() 拿那串标签。
     """
 
+    yingyong = pyqtSignal()     # 点「应用」：写入但不关窗（边看边调）
+
     def __init__(
         self,
         you_jianbian=True,
@@ -12961,7 +13006,12 @@ class JianbianZiKuang(QtWidgets.QDialog):
     ):
         super().__init__(parent)
         self.setWindowTitle("渐变发光")
-        self.setModal(True)
+        self.setModal(False)        # 非阻塞：开着窗口也能点时间轴 / 看画面
+        # 标题栏：去掉问号，加最小化
+        self.setWindowFlags(
+            (self.windowFlags() & ~Qt.WindowContextHelpButtonHint)
+            | Qt.WindowMinimizeButtonHint
+        )
         self._se = {
             "a": QtGui.QColor(se_shang),
             "b": QtGui.QColor(se_xia),
@@ -13035,14 +13085,17 @@ class JianbianZiKuang(QtWidgets.QDialog):
         an.addStretch(1)
         qu = QtWidgets.QPushButton("取消")
         qu.setStyleSheet(_ys_ci_anniu())
+        ying = QtWidgets.QPushButton("应用")
+        ying.setStyleSheet(_ys_ci_anniu())
         ding = QtWidgets.QPushButton("确定")
         ding.setStyleSheet(_ys_zhu_anniu())
-        for x in (qu, ding):
+        for x in (qu, ying, ding):
             x.setFixedHeight(26)
             x.setMinimumWidth(80)
             an.addWidget(x)
         zong.addLayout(an)
         qu.clicked.connect(self.reject)
+        ying.clicked.connect(self.yingyong.emit)   # 写入但不关窗
         ding.clicked.connect(self.accept)
 
     def _genxin_kai(self):
@@ -16865,7 +16918,7 @@ class VideoWorkDialog(QtWidgets.QDialog):
         if fu_yuan:
             # 变色层认领原条的字段：写 ASS 时就带上同一个样式 / 边距，
             # AEG 打开才跟原条叠在同一处（不认领就掉成 Default，错行）
-            self._fu_wai[(qi, zhi, str(xin))] = dict(fu_yuan)
+            self.zimu_mianban.shezhi_hang_fu(mu, dict(fu_yuan))
         if xin != wenben:
             self._huan_zimu_wenben(mu, xin)
         if xin_jian:
@@ -17122,7 +17175,7 @@ class VideoWorkDialog(QtWidgets.QDialog):
         if fu:
             # 样式 / 说话人 / 层 / 三个边距 / 特效整个抄过来（层不动：0 就 0，
             # 挡次靠上面那个"插在前面"）
-            self._fu_wai[tuple(self.zimu_mianban.zimu_liebiao()[wei])] = fu
+            self.zimu_mianban.shezhi_hang_fu(wei, fu)
         self._shezhi_bianji_zimu(self.zimu_mianban.zimu_liebiao())
         self._shoudao_xuan_zhong_zimu(wei)
         # 画完就切到拖放模式：这条已经选中了，框和 8 个手柄直接出来，能马上拖
@@ -18189,6 +18242,7 @@ class VideoWorkDialog(QtWidgets.QDialog):
         self.shijianzhou.shuohua_fen_gui.connect(self._shoudao_shuohua_fen_gui)
         self.shijianzhou.yangshi_fen_gui.connect(self._shoudao_yangshi_fen_gui)
         self.shijianzhou.meitiao_fen_gui.connect(self._shoudao_meitiao_fen_gui)
+        self.shijianzhou.shijian_fen_gui.connect(self._shoudao_shijian_fen_gui)
         self.shijianzhou.hebing_gui.connect(self._shoudao_hebing_gui)
         self.shijianzhou.hebing_xuan_gui.connect(self._shoudao_hebing_dao_gui)
         self.shijianzhou.hebing_zheng_gui.connect(
@@ -20435,6 +20489,36 @@ class VideoWorkDialog(QtWidgets.QDialog):
             f"已把 {hang} 条字幕分开摆到各自的轨道"
         )
 
+    def _shoudao_shijian_fen_gui(self):
+        """按时间分轨：同一时间的块各占一轨，不同时间复用轨道
+
+        渐变发光拆出来的几条时间完全一样，会自动各占一轨；别的字幕照旧共用。
+        """
+        zimu = self.zimu_mianban.zimu_liebiao()
+        if not zimu:
+            return
+        yin = self.shijianzhou.yin_xu_ji()
+        jiu = {i: self.shijianzhou.zimu_hang(i) for i in range(len(zimu))}
+        zui = self.shijianzhou.ZIMU_HANG_ZUIDA - 1
+        zu = {}
+        for i, (qi, zhi, _w) in enumerate(zimu):
+            zu.setdefault((int(qi), int(zhi)), []).append(i)
+        dui = []
+        zui_duo = 0
+        for lst in zu.values():
+            for k, i in enumerate(lst):
+                if i in yin:
+                    dui.append((i, jiu.get(i, 0)))
+                else:
+                    dui.append((i, min(k, zui)))
+            zui_duo = max(zui_duo, len(lst))
+        self.shijianzhou.shezhi_hang(dui)
+        self.shezhi_mianban.zhuangtai_shezhi(
+            f"已按时间分轨：同一时间的块各占一轨（最多 {zui_duo} 轨）"
+        )
+        # 轨道号写进 ASS 的 YsgTrack，下次打开照它摆回去
+        self._chong_xie_zimu_wenjian("按时间分轨")
+
     def _shoudao_hebing_gui(self):
         """合并到一条轨道：所有块收回第 1 轨，空轨一并收掉
 
@@ -20482,8 +20566,44 @@ class VideoWorkDialog(QtWidgets.QDialog):
             can["fa_mo"] = max(0, min(60, int(xian["fg"][1])))
             can["fa_nong"] = max(0, min(255, int(xian["fg"][2])))
         kuang = JianbianZiKuang(you_jianbian=you_jianbian, **can, parent=self)
-        if kuang.exec_() != QtWidgets.QDialog.Accepted:
+        # 非阻塞：窗口开着也能点时间轴 / 看画面；确定 / 应用后走回调
+        self._jianbian_kuang = kuang
+        kuang.accepted.connect(lambda: self._jianbian_zi_xie(kuang, xuan))
+        kuang.yingyong.connect(lambda: self._jianbian_zi_xie(kuang, xuan))
+        kuang.show()
+
+    def _hang_gao_wen(self, wen, fu_yuan):
+        """这一条的行高（字号 × 1.2），\\N 拆行时第二行往下挪这么多"""
+        try:
+            _jizhun, biao = self._ass_geshi_biao()
+            ge = dict(_ASS_MOREN_YANGSHI)
+            zhao = biao.get(str((fu_yuan or {}).get("yang") or "Default").strip().lower())
+            if zhao:
+                ge = dict(zhao)
+            _h, gs = _jie_ass_tiao(wen, ge, biao)
+            # 行高 = 字号（40 号字两行差 40，675/715 实测）；字号变了跟着变
+            return float(_ass_shuzi(gs.get("fs"), 48))
+        except Exception:       # noqa
+            return 48.0
+
+    def _jianbian_zi_xie(self, kuang, xuan=None):
+        """渐变发光确定 / 应用后：把标签写进选中的字幕（非阻塞窗口的回调）"""
+        zimu = self.zimu_mianban.zimu_liebiao()
+        # 用"现在"选中的块：窗口开着换块，直接对新块生效，不用重开窗口
+        xuan = self.bianji_mianban.xuan_zhong_hang()
+        if not xuan:
+            xu = self.bianji_mianban.dangqian_xu()
+            xuan = [xu] if 0 <= xu < len(zimu) else []
+        if not xuan:
             return
+        # 上次应用插过光晕条，索引会漂：指到光晕条就挪到它后面的本体
+        xuan = [
+            (int(x) + 1
+             if 0 <= int(x) < len(zimu)
+             and "\\1fg(hui)" in str(zimu[int(x)][2] or "")
+             else int(x))
+            for x in xuan
+        ]
         biao = kuang.biaoqian()
         yao_fg = kuang.fa_guang.isChecked()
         fk = int(kuang.fa_kuan.value())
@@ -20492,9 +20612,9 @@ class VideoWorkDialog(QtWidgets.QDialog):
         # 锚点和附加字段先一次算齐：循环里文本一改、条一插，缓存就失效要重算，
         # 多选几十条时光这两样就够卡了
         maodian = {}
-        if yao_fg:
-            for xu in xuan:
-                maodian[xu] = self._zimu_maodian(xu, zimu)
+        # 拆行的也要锚点：拆成多条后每条都得带 \pos，不然会叠在一起
+        for xu in xuan:
+            maodian[xu] = self._zimu_maodian(xu, zimu)
         try:
             # 有现成且条数对得上就直接用：改一条时这也是白算一遍的全表重解析
             # （把原 ASS 每一行都过一遍正则）+ 界面回写；对不上才重算
@@ -20523,6 +20643,8 @@ class VideoWorkDialog(QtWidgets.QDialog):
             qi, zhi = int(zimu[xu][0]), int(zimu[xu][1])
             fu_yuan = dict(fu_quan[xu] or {}) if xu < len(fu_quan) else {}
             wen = str(zimu[xu][2] or "")
+            # 拆行要在清标签之前算：拆成多条后每条都得带 \pos，不然按样式对齐会叠一起
+            hang_shu = len(str(wen).split("\\N"))
             # 只摘掉这次要重设的那几样。以前是 \1vc 和 \1fg 无条件一起删，
             # 结果先设渐变再设发光（或者反过来）时，第二次一定把第一次的抹掉 ——
             # 两个功能各自能设、也能一起设，就是不能一前一后设。
@@ -20534,7 +20656,7 @@ class VideoWorkDialog(QtWidgets.QDialog):
             ]
             if kuang.you_jianbian.isChecked():
                 qing.append(r"\\1vc\([^)]*\)")
-            if yao_fg:
+            if yao_fg or hang_shu > 1:
                 qing.append(r"\\pos\([^)]*\)")     # 锚点下面跟这次的标签一起重写
             wen = _qu_biaoqian_li(wen, *qing)
             jia = biao
@@ -20548,33 +20670,49 @@ class VideoWorkDialog(QtWidgets.QDialog):
                     jia = "\\pos(%d,%d)%s" % (
                         int(round(jd[0])), int(round(jd[1])), biao
                     )
-            ben = _jia_biaoqian(wen, jia)
-            # 这一步只改数据，界面和文件等整批改完再统一刷一次（多选才不卡）
-            # hua=False：列表项不逐条刷（收尾反正整表重建；批量时中间插过条，
-            # 逐条刷还会刷错行）；时间轴同理，逐条重画几百次窗口直接卡死
-            self.zimu_mianban.gai_zimu_wenben(xu, ben, hua=False)
-            self.shijianzhou.gai_zimu_wenben(xu, ben, hua=False)
+            # 只有渐变要按行拆（\1vc 按整条字幕的框算四角颜色，双行第二行必然
+            # 纯色）；单独发光是全条生效的，双行不用拆
+            chai = bool(kuang.you_jianbian.isChecked())
+            hang_wen = str(wen).split("\\N") if chai else [str(wen)]
+            hg = self._hang_gao_wen(wen, fu_yuan) if len(hang_wen) > 1 else 0.0
+            hang_shu = len(hang_wen)
+            ben_list, guang_list = [], []
+            for i, h in enumerate(hang_wen):
+                jd = maodian.get(xu)
+                jia_i = biao
+                if jd is not None and (yao_fg or hang_shu > 1):
+                    # 整块往上抬：最后一行还落在原来的 y，第一行在它上面
+                    y = jd[1] - hg * (hang_shu - 1 - i)
+                    jia_i = "\\pos(%d,%d)%s" % (int(round(jd[0])), int(round(y)), biao)
+                b = _jia_biaoqian(h, jia_i)
+                # 光晕条得在补 \r 之前生成：补完再生成会把本体的特效带进光晕条
+                g = _faguang_wenben(b, fk, fm, fn) if yao_fg else None
+                b = _bu_r_hou_te_xiao(b, _r_hou_te_xiao(b))
+                if g is not None:
+                    g = _bu_r_hou_te_xiao(g, _r_hou_te_xiao(g))
+                ben_list.append(b)
+                guang_list.append(g)
+            # 组装 [光晕0, 本体0, 光晕1, 本体1, …]：第一项替换原条，其余往后插
+            dui = []
+            for i in range(hang_shu):
+                if yao_fg and guang_list[i] is not None:
+                    dui.append(guang_list[i])
+                dui.append(ben_list[i])
+            self.zimu_mianban.gai_zimu_wenben(xu, dui[0], hua=False)
+            self.shijianzhou.gai_zimu_wenben(xu, dui[0], hua=False)
+            # 拆出来的每条往下各占一轨：照原块的轨道 + 位置算，不用 kong_hang_gei
+            # （它读的是旧轨道缓存，新插的块还不在里面，全返回 0，最后全挤第一轨）
+            yuan_hang = self.shijianzhou.zimu_hang(int(xu))
+            for k in range(len(dui) - 1, 0, -1):
+                xin = self.zimu_mianban.charu_zimu(
+                    xu + 1, qi, zhi, dui[k], shuaxin=False
+                )
+                self.shijianzhou.charu_zimu(xin, qi, zhi, dui[k], hua=False)
+                if fu_yuan:
+                    self.zimu_mianban.shezhi_hang_fu(xin, dict(fu_yuan))
+                hang = min(self.shijianzhou.ZIMU_HANG_ZUIDA - 1, yuan_hang + k)
+                self.shijianzhou.shezhi_hang([(xin, hang)], hua=False)
             jian += 1
-            if not yao_fg:
-                continue
-            # 发光那条照 Aegisub 的写法真生成一条：粗白边 + 大模糊 + 字身全透明。
-            # 已经配好的（以前设过）就改它，没有才新建，不会越设越多。
-            guang = _faguang_wenben(ben, fk, fm, fn)
-            pei = guang_jian.get((qi, zhi, _ass_chun_wen(ben)))
-            if pei is not None:
-                self.zimu_mianban.gai_zimu_wenben(pei, guang, hua=False)
-                self.shijianzhou.gai_zimu_wenben(pei, guang, hua=False)
-                continue
-            # 发光那条插在本体**前面**：画面是按列表顺序画的，排在前面就先画，
-            # 本体后画压在上面 —— 跟 Aegisub 里光晕写在前、本体写在后一个道理。
-            # shuaxin=False：左边列表别每插一条就整表重建一次（几百条会卡死）
-            xin = self.zimu_mianban.charu_zimu(xu, qi, zhi, guang, shuaxin=False)
-            self.shijianzhou.charu_zimu(xin, qi, zhi, guang, hua=False)
-            if fu_yuan:
-                # 认领本体的样式 / 说话人 / 边距，字体和位置才一致
-                self._fu_wai[(qi, zhi, guang)] = dict(fu_yuan)
-            hang = self.shijianzhou.kong_hang_gei(xu + 1, tiaoguo=xin)
-            self.shijianzhou.shezhi_hang([(xin, hang)], hua=False)
         # 整批改完：界面列表刷一次、字幕条重画一次、SRT / ASS 写一次
         # （时间轴攒了整批的改动，统一重画一次就够）
         self.shijianzhou.update()
@@ -22061,14 +22199,11 @@ class VideoWorkDialog(QtWidgets.QDialog):
         # 时间不动：第 i 行还是它自己的起止时间，装的东西换成原来 shun[i] 行的
         xin = [(zimu[i][0], zimu[i][1], zimu[shun[i]][2]) for i in range(n)]
         # 字段表（样式 / 说话人 / 注释…）跟着文字一块搬，别留在原来那一行上
-        fu_jiu = self.zimu_mianban.fujia_biao()
-        fu_xin = {}
+        fu_jiu = self.zimu_mianban.hang_fu_liebiao()
+        fu_xin = [dict(fu_jiu[shun[i]] or {}) for i in range(n)]
         huan_nei = {}
         for i in range(n):
             huan_nei[tuple(zimu[shun[i]])] = tuple(xin[i])
-            fu = fu_jiu.get(tuple(zimu[shun[i]]))
-            if fu:
-                fu_xin[tuple(xin[i])] = dict(fu)
         if self._fu_wai:                # 粘贴 / 复制进来的行，字段也一起搬
             self._fu_wai = {
                 huan_nei.get(k, k): dict(v) for k, v in self._fu_wai.items()
@@ -22095,7 +22230,23 @@ class VideoWorkDialog(QtWidgets.QDialog):
 
     def _shoudao_zimu_tuo(self, xu, qi_ms, zhi_ms):
         """底部时间轴上把字幕块拖完了 -> 同步右侧列表 / 迷你轴，重写提取目录的字幕"""
+        zimu = self.zimu_mianban.zimu_liebiao()
+        jiu = tuple(zimu[int(xu)]) if 0 <= int(xu) < len(zimu) else None
         self.zimu_mianban.gai_zimu_shijian(xu, qi_ms, zhi_ms)
+        # 附加字段（样式 / 说话人 / 边距）按「起止 + 文字」记的，时间一改 key 就
+        # 对不上，取字段时退回默认样式 —— 这里把 key 跟着换成新时间。
+        # 同内容的行不止一条（复制出来的块）时只复制一份，不能删旧键，否则原件丢字段
+        if jiu is not None and self._fu_wai:
+            xin = tuple(self.zimu_mianban.zimu_liebiao()[int(xu)])
+            fu = self._fu_wai.get(jiu)
+            if fu is not None:
+                hai_you = any(
+                    tuple(x) == jiu
+                    for x in self.zimu_mianban.zimu_liebiao()
+                )
+                if not hai_you:
+                    self._fu_wai.pop(jiu, None)
+                self._fu_wai[xin] = dict(fu)
         self.shijianzhou.shezhi_zimu(self.zimu_mianban.zimu_liebiao())
         self.shijianzhou.shezhi_xuan_zhong(int(xu))
         self.zimu_mianban.shezhi_xuan_zhong(int(xu))
@@ -22122,9 +22273,25 @@ class VideoWorkDialog(QtWidgets.QDialog):
         # 一条一条改，但列表只在最后刷一次：几十块一起按 E/R 时，逐条 _shuaxin
         # 就是几十次整表重建（几百行），看着像卡死
         for xu, qi_ms, zhi_ms in gai:
+            zimu_xian = self.zimu_mianban.zimu_liebiao()
+            jiu = (tuple(zimu_xian[int(xu)])
+                   if 0 <= int(xu) < len(zimu_xian) else None)
             self.zimu_mianban.gai_zimu_shijian(
                 int(xu), int(qi_ms), int(zhi_ms), shuaxin=False
             )
+            # 附加字段的 key 跟着新时间换，不然挪完样式就退回默认。
+            # 同内容的行不止一条时只复制一份，不删旧键（否则原件丢字段）
+            if jiu is not None and self._fu_wai:
+                xin = tuple(self.zimu_mianban.zimu_liebiao()[int(xu)])
+                fu = self._fu_wai.get(jiu)
+                if fu is not None:
+                    hai_you = any(
+                        tuple(x) == jiu
+                        for x in self.zimu_mianban.zimu_liebiao()
+                    )
+                    if not hai_you:
+                        self._fu_wai.pop(jiu, None)
+                    self._fu_wai[xin] = dict(fu)
         self.zimu_mianban._shuaxin()
         # 时间轴自己的块在 shezhi_kuai_bian 里已经改好了，不用再整表重塞
         self._shezhi_bianji_zimu(
@@ -22399,6 +22566,11 @@ class VideoWorkDialog(QtWidgets.QDialog):
         xin[wei:wei] = kuai
         # 选中还留在原件上（跟 AEG 一样：重复完不动选择）
         self._hang_shoudao(xin, mu[0], shuo + f" {len(kuai)} 条，落在原块的下一行")
+        # 粘贴带来的字段落到按行的表上：撤销存档只存这张表，不落的话撤销就丢样式
+        for n, k in enumerate(kuai):
+            fu = self._fu_wai.get(tuple(k))
+            if fu:
+                self.zimu_mianban.shezhi_hang_fu(wei + n, dict(fu))
         # 行号必须放在 shezhi_zimu 后面摆，不然会被挤回第一行
         self.shijianzhou.shezhi_hang(
             [
@@ -22972,7 +23144,7 @@ class VideoWorkDialog(QtWidgets.QDialog):
         wen = str(zimu[xu][2] or "")
         qi = max(0, min(int(qi), len(wen)))
         zhi = max(qi, min(int(zhi), len(wen)))
-        # 编辑框里是带 \N 标记的显示写法（位置对不上字幕文本），交给它自己换算
+        # 框里就是字幕原文，交给它换算（锁定代码时得刨掉藏起来的标签块）
         ding = getattr(kuang, "dingwei_shuju", None)
         if ding is not None:
             ding(qi, zhi)
@@ -23096,7 +23268,7 @@ class VideoWorkDialog(QtWidgets.QDialog):
         if liu_shou_hang:
             wenben = str(xuan[0][2] or "").strip()
         else:
-            wenben = "\n".join(t for t in (str(x[2]).strip() for x in xuan) if t)
+            wenben = "\\N".join(t for t in (str(x[2]).strip() for x in xuan) if t)
         # 没选中的照旧 + 合并出来的那一条，按时间重新排一遍：
         # 隔着几段合并时，并出来的那条可能不在原来的位置
         dai = [(i, zimu[i]) for i in range(len(zimu)) if i not in pao]
@@ -23112,7 +23284,7 @@ class VideoWorkDialog(QtWidgets.QDialog):
             + "（Ctrl+S 保存字幕）"
         )
 
-    def _ying_yong_zimu(self, zimu, xuan=-1, shuo=None, lei=None, hang=None):
+    def _ying_yong_zimu(self, zimu, xuan=-1, shuo=None, lei=None, hang=None, fu=None):
         """改完字幕统一收尾：右侧列表 / 迷你轴 / 底部时间轴一起刷，
         再重写提取目录里的 SRT / ASS。返回写出的文件列表（空 = 没写）。
 
@@ -23121,6 +23293,9 @@ class VideoWorkDialog(QtWidgets.QDialog):
         （ASS 里的 YsgTrack 照这时刻的摆位写，下次打开才回得来）。
         """
         self.zimu_mianban.shezhi_zimu(zimu)
+        if fu is not None:
+            # 字段按行存：字幕摆完立刻换成这一版的字段表，后面写文件才用对
+            self.zimu_mianban.shezhi_fujia_biao(fu)
         self.shijianzhou.shezhi_zimu(zimu)
         if hang:
             self.shijianzhou.shezhi_hang(hang)
@@ -23442,10 +23617,10 @@ class VideoWorkDialog(QtWidgets.QDialog):
         biao.setUpdatesEnabled(False)
         self._chexiao_zhong = True
         try:
-            # 字段表得先摆好：_ying_yong_zimu 一路会把「样式 / 说话人」重算出来
-            self.zimu_mianban.shezhi_fujia_biao(fu_biao)
+            # 字幕和字段表一起摆：字段是按行存的，分开摆会拿旧表配新字幕，
+            # 样式 / 说话人就串到别的行上
             self._ying_yong_zimu(
-                [(int(q), int(z), str(w)) for q, z, w in zimu], xuan
+                [(int(q), int(z), str(w)) for q, z, w in zimu], xuan, fu=fu_biao
             )
             self._chexiao_ba_jiemian(jie)
             # 「播放头选中」这会儿别插一脚 —— 它会把选中抢成播放头压着的那条，

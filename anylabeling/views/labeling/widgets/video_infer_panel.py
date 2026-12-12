@@ -20,6 +20,15 @@
 检测区域直接在 video_work_dialog.py 的视频画面上鼠标拖拽框选。
 """
 
+# =====================================================================
+# 声明：字幕编辑区里的 \N 这个文本 = 换行符的功能。
+# 它既是看得见的文本（能选中、能复制、能敲能删），又是换行（在这个位置断行）。
+# 一个 \N = 一次换行；敲几个 \N 就是几次换行；删掉它就是删掉这处换行。
+# 取回字幕时它仍是一个 \N，不会多出别的字符。
+# 要改换行写法，只改这一行：HUAN_BIAO。
+# =====================================================================
+HUAN_BIAO = "\\N"   # 字幕编辑区里这个文本 = 换行符
+
 import bisect
 import json
 import math
@@ -2532,9 +2541,9 @@ class ZimuMianban(QtWidgets.QWidget):
         # 靠它判断要不要重新拷（版本没变就直接用上一份，几百条时每帧全表
         # 拷贝白等）
         self._ban = 0
-        # 每条的字段（样式 / 说话人 / 层 / 边距 / 特效 / 注释）：键是那条文字时间
-        # 三元组。整份列表换来换去（排序 / 删除 / 合并）时按内容跟着搬，见 _fu_ban。
-        self._fu = {}
+        # 每条的字段（样式 / 说话人 / 层 / 边距 / 特效 / 注释）：按行存，一行一个。
+        # 改时间 / 改文字都不动它；只有插行、删行、排序时跟着挪，见 _fu_ban。
+        self._fu = []
         self.zidong_tiao = True  # 列表里点一条 -> 画面跟不跟着跳（外面那个开关定）
 
     # ---- 外部接口 ----
@@ -2551,7 +2560,7 @@ class ZimuMianban(QtWidgets.QWidget):
     def qingkong(self):
         self._zimu = []
         self._ban += 1
-        self._fu = {}
+        self._fu = []
         self.liebiao.clear()
         self.zhou.qingkong()
         self.shu_wenben.setText("0 条")
@@ -2567,6 +2576,7 @@ class ZimuMianban(QtWidgets.QWidget):
         tiao = (int(qi_ms), int(zhi_ms), str(wenben or ""))
         wei = zimu_charu_weizhi(self._zimu, tiao[0], tiao[1])
         self._zimu.insert(wei, tiao)
+        self._fu.insert(min(wei, len(self._fu)), {})
         self._ban += 1
         self._shuaxin()
         if jiu is not None:
@@ -2586,11 +2596,13 @@ class ZimuMianban(QtWidgets.QWidget):
         wei = max(0, min(int(wei), len(self._zimu)))
         if not shuaxin:
             self._zimu.insert(wei, (int(qi_ms), int(zhi_ms), str(wenben or "")))
+            self._fu.insert(min(wei, len(self._fu)), {})
             self._ban += 1
             return wei
         hang = self.liebiao.currentRow()
         jiu = self._zimu[hang] if 0 <= hang < len(self._zimu) else None
         self._zimu.insert(wei, (int(qi_ms), int(zhi_ms), str(wenben or "")))
+        self._fu.insert(min(wei, len(self._fu)), {})
         self._ban += 1
         self._shuaxin()
         if jiu is not None:
@@ -2714,47 +2726,56 @@ class ZimuMianban(QtWidgets.QWidget):
         xu = int(xu)
         if not (0 <= xu < len(self._zimu)):
             return {}
-        return dict(self._fu.get(tuple(self._zimu[xu])) or {})
+        if xu >= len(self._fu):
+            return {}
+        return dict(self._fu[xu] or {})
 
     def shezhi_hang_fu(self, xu, fu):
         """给第 xu 条设字段（外面工具栏改的）"""
         xu = int(xu)
         if not (0 <= xu < len(self._zimu)):
             return
-        self._fu[tuple(self._zimu[xu])] = dict(fu or {})
+        while len(self._fu) <= xu:
+            self._fu.append({})
+        self._fu[xu] = dict(fu or {})
 
     def hang_fu_liebiao(self):
         """整份字段表，跟 zimu_liebiao 一一对应（写 ASS 时要用）"""
-        return [dict(self._fu.get(tuple(z)) or {}) for z in self._zimu]
+        return [
+            dict(self._fu[i]) if i < len(self._fu) else {}
+            for i in range(len(self._zimu))
+        ]
 
     def fujia_biao(self):
-        """整份字段表（键是那一行的内容）：撤销 / 重做存档用，拷一份走"""
-        return {tuple(k): dict(v) for k, v in self._fu.items()}
+        """整份字段表（按行，跟 zimu_liebiao 对齐）：撤销 / 重做存档用"""
+        return [dict(x or {}) for x in self._fu]
 
     def shezhi_fujia_biao(self, biao):
-        """把整份字段表换回去（撤销 / 重做用）"""
-        self._fu = {tuple(k): dict(v) for k, v in (biao or {}).items()}
+        """把整份字段表换回去（撤销 / 重做用）；老存档是按内容存的，兼容一下"""
+        if isinstance(biao, dict):
+            m = {tuple(k): dict(v) for k, v in biao.items()}
+            self._fu = [dict(m.get(tuple(z)) or {}) for z in self._zimu]
+        else:
+            self._fu = [dict(x or {}) for x in (biao or [])]
 
     def _fu_ban_dan(self, lao, xin):
-        """一条的键变了（改文字 / 改时间）：字段跟着挪过去"""
-        if tuple(lao) == tuple(xin):
-            return
-        fu = self._fu.pop(tuple(lao), None)
-        if fu:
-            self._fu[tuple(xin)] = fu
+        """改时间 / 改文字：字段按行存，不用动"""
+        return
 
     def _fu_ban(self, xin):
-        """整份列表换掉：按内容把字段搬到新表上（排序 / 删除 / 合并都走这儿）
+        """整份列表换掉：字段跟着行内容搬（排序 / 删除 / 合并都走这儿）
 
-        起点是**现在全部**字段，不是"现在列表里还剩的那几条"：撤销把删掉的几条
-        摆回来时，那几条这会儿还不在列表里，只按现存列表去捞就把它们的字段丢了
-        —— 撤销回来全成 Default。反正最后只留 xin 里有的内容，多出来的自然丢掉。
+        同内容可能有多条（复制出来的块）：按出现顺序一条对一条地取，
+        不会两条共用一个 —— 挪走一条，另一条的字段还在。
         """
-        jiu = {tuple(k): dict(v) for k, v in self._fu.items() if v}
-        self._fu = {}
+        jiu = {}
+        for i, z in enumerate(self._zimu):
+            fu = self._fu[i] if i < len(self._fu) else {}
+            jiu.setdefault(tuple(z), []).append(dict(fu or {}))
+        self._fu = []
         for z in xin:
-            if tuple(z) in jiu:
-                self._fu[tuple(z)] = dict(jiu[tuple(z)])
+            lst = jiu.get(tuple(z))
+            self._fu.append(lst.pop(0) if lst else {})
 
     def shezhi_xuan_zhong(self, xu):
         """外部（时间轴点了块）选中第几条：列表跟着选中并滚到可见"""
@@ -2839,8 +2860,8 @@ class _AssGaoliang(QtGui.QSyntaxHighlighter):
         \\           反斜杠     蓝
         pos c fn …  标签名     品红
         75,705 …    参数       蓝
-        \\N          换行标签   绿（这个单独一色，一眼看出这行断在哪儿）
 
+    换行标签 \\N 单独画绿（摆最后，盖掉上面花括号里那层配色）。
     正文不设色，用编辑框自己的字色。颜色是按我们的深色底调过的，AEG 那套是
     浅色底的配色，直接抄过来会看不清。
 
@@ -2995,27 +3016,32 @@ class _AssGaoliang(QtGui.QSyntaxHighlighter):
             zheng = i
         self._she_ziti(zheng, chang - zheng, ziti)
         # 换行标签 \N 单独画绿（摆最后，盖掉上面花括号里那层配色）
-        for zhao in re.finditer(r"\\N", wen):
-            self.setFormat(zhao.start(), 2, self.LU)
+        for zhao in re.finditer(re.escape(HUAN_BIAO), wen):
+            self.setFormat(zhao.start(), len(HUAN_BIAO), self.LU)
+
+
+def _gui_yi_huanhang(wen):
+    r"""把外面来的换行归一成 \N —— 系统里只有这一种换行写法（照 Aegisub）
+
+    粘贴进来的真换行符换成 \N。\N 本身原样不动。
+    """
+    wen = str(wen or "").replace("\r\n", "\n").replace("\r", "\n")
+    return wen.replace("\n", "\\N")
 
 
 def _kuang_jin(wen):
-    """字幕文本 -> 编辑框里显示的样子
+    r"""字幕文本 -> 编辑框：\N 两个字照留，就在这里断行
 
-    字幕文本里换行写的是标签 \\N，框里每个 \\N 后头再跟一个真换行 —— 看着就是
-    "这行断在这儿"，同时 \\N 本身还在，能用退格删掉。老数据里万一夹了真换行，
-    先归成 \\N 再展开。
+    \N 后面跟一个换行，框里看到的就是「\N 在这里换行」；断行后 \N 后头的
+    空白落在下一行行首，缩进看得见。
     """
-    return str(wen or "").replace("\n", "\\N").replace("\\N", "\\N\n")
+    return _gui_yi_huanhang(wen).replace(HUAN_BIAO, HUAN_BIAO + "\n")
 
 
 def _kuang_chu(wen):
-    """编辑框里显示的样子 -> 字幕文本
-
-    框里的真换行一律丢掉：换行只认 \\N 这个标签。所以把某个 \\N 删掉就等于取消了
-    那一处换行 —— 剩下的换行符跟着没了，两行并回一行。
-    """
-    return str(wen or "").replace("\n", "")
+    r"""编辑框 -> 字幕文本：\N 后面那个断行去掉，字幕里只剩 \N"""
+    wen = str(wen or "").replace("\r\n", "\n").replace("\r", "\n")
+    return wen.replace(HUAN_BIAO + "\n", HUAN_BIAO)
 
 
 def _suoding_chun_wen(wenben):
@@ -3513,11 +3539,11 @@ class _ZimuWenbenKuang(QtWidgets.QPlainTextEdit):
     名字的一部分，整段换，不会把 Bookman Old Style 切成两半）。
 
     回车 = 换到下一条字幕（列表往下走一行）；Shift + 回车 = 在这条字幕里换行
-    （落一个 \\N 标签 + 真换行）。
+    （落字面两个字符 \\N，跟 AEG 一样）。
 
-    框里存的不是字幕原文，是「带 \\N 标记的写法」：每个换行标签后头跟一个真换行，
-    \\N 是真字符，能圈能删 —— 删掉就是取消那一处换行。进出用 shezhi_wenben /
-    wenben 换算（见 _kuang_jin / _kuang_chu），别直接拿 toPlainText 当字幕文本。
+    框里存的就是字幕原文：\\N 是字面两个字符，绿色、能圈能删能复制。它在
+    代码里/画面上起换行的作用（后台按它分行），但框里不补任何隐藏字符。
+    进出原样，见 _kuang_jin / _kuang_chu。
 
     框里的行内标签（{...}）和 \\N 是分色画的，见 _AssGaoliang。
     """
@@ -3783,15 +3809,11 @@ class _ZimuWenbenKuang(QtWidgets.QPlainTextEdit):
         if not ming:
             return ""
         qi, zhi = int(duan[0]), int(duan[1])
-        xian = self.toPlainText()
-        if not (0 <= qi <= zhi <= len(xian)):
-            return ""
-        # 框里比字幕文本多着真换行（\N 后头跟的那个）：位置换算回去
+        # 框里每个 \N 后多一个断行，位置换算回字幕文本
         wen = self.wenben()
-        qi_w = len(_kuang_chu(xian[:qi]))
-        zhi_w = len(_kuang_chu(xian[:zhi]))
-        if not (0 <= qi_w <= zhi_w <= len(wen)):
+        if not (0 <= qi <= zhi <= len(wen)):
             return ""
+        qi_w, zhi_w = qi + wen[:qi].count(HUAN_BIAO), zhi + wen[:zhi].count(HUAN_BIAO)
         # 原来是竖排（@xxx）就预览竖排：名字带不带 @ 决定字躺不躺
         if zhi_w - qi_w > 0 and wen[qi_w:qi_w + 1] == "@" and not ming.startswith("@"):
             ming = "@" + ming
@@ -3881,8 +3903,8 @@ class _ZimuWenbenKuang(QtWidgets.QPlainTextEdit):
         """回车 = 换到下一条字幕；Shift + 回车 = 在字幕里换行
 
         跟 Aegisub 一个手感：改完这一条敲回车就往下走；本条里要换行（ASS 的
-        \\N）就按 Shift + 回车 —— 落下来的是「\\N + 真换行」，那个 \\N 就摆在
-        框里，能圈能删。
+        \\N）就按 Shift + 回车 —— 框里落下来的是字面 \\N 加一个显示换行，
+        看着就是断到下一行，\\N 本身能圈能删。
         """
         # 记「刚敲的字」：补全拿它去配候选。输入法上屏走 inputMethodEvent，
         # 这里只收直接敲进来的字符
@@ -3920,27 +3942,26 @@ class _ZimuWenbenKuang(QtWidgets.QPlainTextEdit):
         if event.key() in (Qt.Key_Return, Qt.Key_Enter):
             self._bc_qing_da()      # 换行 / 换条：重新开始算
             if event.modifiers() & Qt.ShiftModifier:
-                self.textCursor().insertText("\\N\n")
+                self.textCursor().insertText(HUAN_BIAO + "\n")
             else:
                 self.xiayitiao.emit()
             event.accept()
             return
         super().keyPressEvent(event)
         if event.key() in (Qt.Key_Backspace, Qt.Key_Delete):
-            # 刚删过东西：哪一行行尾的 \N 没了，那一处的换行也一并去掉
+            # 删了 \ 或 N：那一处不再是 \N，它的断行也跟着去掉
             self._zhengli_huanhang()
 
     def _zhengli_huanhang(self):
-        """行尾的 \\N 被删掉：那一处的换行跟着没了，两行当场并回一行
+        r"""某行行尾不是 \N 了（\ 或 N 被删掉），那个断行一起去掉
 
-        规矩：每行行尾挂着 \\N，最后一行没有。所以某行行尾缺 \\N（后面还有行）
-        就说明那处的标签被删了 —— 把那个换行符也删掉，删 \\N 就等于取消换行。
-        只删换行符本身，撤销栈还是按你操作的那一下算。
+        \N 是文本也是换行：拆开就不再是换行。所以行尾缺 \N（后面还有行）就把
+        那个换行删掉，两行并回一行 —— 删 \ 或删 N 就等于取消这处换行。
         """
         blk = self.document().firstBlock()
         sha = []
         while blk.isValid() and blk.next().isValid():
-            if not blk.text().endswith("\\N"):
+            if not blk.text().endswith(HUAN_BIAO):
                 sha.append(blk.position() + blk.length() - 1)
             blk = blk.next()
         if not sha:
@@ -4127,7 +4148,7 @@ class _ZimuWenbenKuang(QtWidgets.QPlainTextEdit):
                 QtGui.QTextCursor.Left, QtGui.QTextCursor.KeepAnchor, len(qian)
             )
         self._bc_biren = True       # 这一下不是用户打字，别再弹回来
-        cur.insertText(wen)
+        cur.insertText(_kuang_jin(wen))   # 候选里的 \N 按框里的写法落进去
         self.setTextCursor(cur)
         self._bc_qing_da()          # 上屏的字不算"刚敲"，接着打从空白算起
         self._bc_guan()
@@ -4193,7 +4214,7 @@ class _ZimuWenbenKuang(QtWidgets.QPlainTextEdit):
 
     # ---- 框里的显示写法 <-> 字幕文本 ----
     def shezhi_wenben(self, wen):
-        """把一条字幕的文字填进框（框里是带 \\N 标记的显示写法）
+        r"""把一条字幕的文字填进框（\N 就是框里两个字符）
 
         「锁定代码」开着时：从行里第一个 { 到最后一个 } 那一整段（含夹在中间的
         字）都不摆进框，只摆台词；顺手把这段和整行原文记下来 —— 全选删除重写
@@ -4244,7 +4265,7 @@ class _ZimuWenbenKuang(QtWidgets.QPlainTextEdit):
         self.setPlainText(_kuang_jin(wen_xian))
 
     def wenben(self):
-        """取框里的文字，按字幕文本给出去（换行认 \\N，没有真换行）
+        r"""取框里的文字，按字幕文本给出去（\N 原样，就是两个字符）
 
         「锁定代码」开着时：框里只看得见台词，但全选删掉重写也不会真丢 ——
         藏起来那一段自动接回去；整行一个字没动过就照原文整行还回去。
@@ -4305,12 +4326,14 @@ class _ZimuWenbenKuang(QtWidgets.QPlainTextEdit):
         if self._suoding:
             # 位置之前有几个字符属于标签块就减掉几个（落在块中间就贴到块前）
             jian = re.sub(r"\{[^{}]*\}", "", jian)
-        return len(jian) + jian.count("\\N")    # 每个 \N 在框里多带一个真换行
+        # 框里每个 \N 后面多一个断行，位置往后挪
+        return len(jian) + jian.count(HUAN_BIAO)
 
     def shuju_wei(self, wei):
         """框里的位置 -> 字幕文本里的位置（工具栏往选中那段加标签要用）"""
         kuang = self.toPlainText()
         wei = max(0, min(int(wei), len(kuang)))
+        # 框里比字幕多着断行：先减掉前面那些换行
         jian = wei - kuang[:wei].count("\n")
         if self._suoding:
             # 往回找：数到第 jian 个「不在块里」的字符，就是它在字幕文本里的位置
@@ -4333,10 +4356,25 @@ class _ZimuWenbenKuang(QtWidgets.QPlainTextEdit):
         self.setTextCursor(ze)
 
     def insertFromMimeData(self, yuan):
-        """粘进来的多行文字：真换行按「\\N + 换行」落进来，不会粘成一坨"""
+        r"""粘进来的文字按显示写法落进框：\N 后面带一个断行
+
+        选区里的内容跟粘进来的内容一模一样（比如选中 \N 粘 \N）就什么都不做
+        —— 替换成同样的东西，结果不该多出换行。
+        """
         wen = str(yuan.text() or "")
-        if "\n" in wen:
-            self.textCursor().insertText(wen.replace("\n", "\\N\n"))
+        if "\n" in wen or "\r" in wen or HUAN_BIAO in wen:
+            tian = _kuang_jin(wen)
+            cur = self.textCursor()
+            if cur.hasSelection():
+                xian = self.toPlainText()
+                wei = cur.selectionEnd()
+                # 选区后面本来就跟着换行：末尾那个断行不用再补
+                if (tian.endswith("\n") and wei < len(xian)
+                        and xian[wei] == "\n"):
+                    tian = tian[:-1]
+            cur.insertText(tian)
+            self.setTextCursor(cur)    # 光标跟着落到粘贴内容后面，选区已替掉
+            self._zhengli_huanhang()   # 万一多出裸换行（前面没 \N），当场删掉
             return
         super().insertFromMimeData(yuan)
 
@@ -4904,12 +4942,11 @@ class _ZimuGongjulan(QtWidgets.QWidget):
         self._wenben_kuang = kuang
 
     def _xuan_qu(self):
-        """编辑框里选中的那一段（起, 止）；没选东西给 None
+        r"""编辑框里选中的那一段（起, 止）；没选东西给 None
 
         注意要在弹对话框之前问，弹完回来光标可能就没了。
 
-        框里是带 \\N 标记的显示写法（比字幕文本多着真换行），位置得换算回字幕
-        文本的坐标 —— 外面拿这个位置往字幕文本里插标签。
+        框里就是字幕原文，\N 也是字面两字符，位置直接对得上。
         """
         kuang = self._wenben_kuang
         if kuang is None:
