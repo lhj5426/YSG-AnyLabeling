@@ -1015,6 +1015,13 @@ class XuanZeDialog(QtWidgets.QDialog):
         # 说话人那列还带勾：勾着 = 显示，去掉勾 = 把这个人说的字幕全藏起来
         zuo = QtWidgets.QVBoxLayout()
         zuo.setSpacing(4)
+        # 多选模式：勾上后两列的「全选 / 反选 / 取消」只对列表里选中的那几行生效
+        self.duoxuan_gou = QtWidgets.QCheckBox("只对选中条目打勾 / 取消")
+        self.duoxuan_gou.setStyleSheet(_ys_xuanxiang())
+        self.duoxuan_gou.setToolTip(
+            "勾上：先在列表里 Ctrl / Shift 选几行，再按「全选 / 反选 / 取消」，"
+            "只改这几行\n不勾：按钮对整列生效"
+        )
         biao_shuo = QtWidgets.QLabel("说话人")
         biao_shuo.setStyleSheet(_ys_xuan_tishi())
         zuo.addWidget(biao_shuo)
@@ -1093,6 +1100,8 @@ class XuanZeDialog(QtWidgets.QDialog):
             pai=1,
         )
         you.addWidget(self.he_dongzuo)
+        # 多选模式开关摆在「动作」里：它管的是左边两列那排全选 / 反选 / 取消
+        self.he_dongzuo.layout().addWidget(self.duoxuan_gou)
 
         # ---- 提示行（按钮上面）：现在选中了几行 ----
         self.ti_shi = QtWidgets.QLabel("")
@@ -1214,11 +1223,14 @@ class XuanZeDialog(QtWidgets.QDialog):
         return hang
 
     def _lie_gou(self, lie, fangshi):
-        """整列的勾一起改，改完一次算完（不逐项去重算字幕隐藏）"""
+        """改勾：默认整列一起改；勾上「只对选中条目」就只改列表里选中的那几行"""
+        mu = lie.selectedItems() if self.duoxuan_gou.isChecked() else []
+        xiang_men = mu or [lie.item(i) for i in range(lie.count())]
         lie.blockSignals(True)
         try:
-            for i in range(lie.count()):
-                xiang = lie.item(i)
+            for xiang in xiang_men:
+                if xiang is None:
+                    continue
                 if fangshi == "quan":
                     xiang.setCheckState(Qt.Checked)
                 elif fangshi == "kong":

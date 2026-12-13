@@ -5072,6 +5072,14 @@ _ASS_MOREN_YANGSHI = {
 }
 
 
+def _ass_you_alpha(wen):
+    """这个颜色串自己带没带透明度（&HAABBGGRR 是 8 位，&HBBGGRR& 是 6 位）"""
+    s = str(wen or "").strip().strip("&").lower()
+    if s.startswith("h"):
+        s = s[1:]
+    return len(s) > 6
+
+
 def _ass_yanse(wen, moren=None):
     """ASS 颜色 &HAABBGGRR / &HBBGGRR& -> ("#RRGGBB", 不透明度 0-255)
 
@@ -5770,21 +5778,31 @@ def _yi_ge_biaoqian(pian, g, jichu, yangshi_biao):
             # \fn 不带名字 = 回到样式里定的那个字体（照 libass）
             g["font"] = (jichu or {}).get("font")
     elif m in ("c", "1c"):
+        # \c&HBBGGRR& 只写 6 位颜色时，只改颜色，不动透明度 —— 样式里的半透明
+        # （PrimaryColour 的 AA）得留着，不然一写色就变全不透明（AEG 也这样）
         y = _ass_yanse(zhi)
         if y:
-            g["c1"], g["a1"] = y
+            g["c1"] = y[0]
+            if _ass_you_alpha(zhi):
+                g["a1"] = y[1]
     elif m == "2c":
         y = _ass_yanse(zhi)
         if y:
-            g["c2"], g["a2"] = y
+            g["c2"] = y[0]
+            if _ass_you_alpha(zhi):
+                g["a2"] = y[1]
     elif m == "3c":
         y = _ass_yanse(zhi)
         if y:
-            g["c3"], g["a3"] = y
+            g["c3"] = y[0]
+            if _ass_you_alpha(zhi):
+                g["a3"] = y[1]
     elif m == "4c":
         y = _ass_yanse(zhi)
         if y:
-            g["c4"], g["a4"] = y
+            g["c4"] = y[0]
+            if _ass_you_alpha(zhi):
+                g["a4"] = y[1]
     elif m in ("vc", "1vc", "2vc", "3vc", "4vc"):
         # \1vc(左上,右上,左下,右下)：VSFilterMod 的四角渐变色。
         # 1/2/3/4 分别管主填充 / 次填充 / 边框 / 阴影，跟 \1c \2c \3c \4c 一样
@@ -7468,12 +7486,8 @@ def _hua_ass_tiao(huabi, qu, tiao, jizhun):
         tiao["_kuang_frz"] = float(frz)
         huabi.restore()
         return
-    if int(_ass_shuzi(gs.get("bs"), 1)) == 3:
-        # 实底框：左右边距之间铺一条（ASS 的"不透明框"）
-        kuang = QtCore.QRectF(
-            ml, ding, max(1.0, kuan_jz - ml - mr), zong_gao,
-        )
-        huabi.fillRect(kuang, _gs_yanse(gs, "c3", "a3"))
+    # 实底框（BorderStyle 3）不在这儿整条铺：那是"整画面宽"的一条，AEG / VSFilter
+    # 是每行贴着字铺一块。到下面按行画，见 zhong_x 那儿。
     # 先把所有段的排版算出来，不急着画 —— xy-VSFilter 是把整行的"阴影+描边"
     # 光栅化成一整层、所有段的"填充"另成一整层（RTS.cpp 的两个 overlay），
     # 填充永远压在**所有**描边上面。也照这样分遍画：一段一段各画各的话，
@@ -7508,6 +7522,18 @@ def _hua_ass_tiao(huabi, qu, tiao, jizhun):
         else:
             x0 = ax - kuan_x
         di = di_men[i]
+        if int(_ass_shuzi(gs.get("bs"), 1)) == 3:
+            # 不透明背景框：贴着这一行字铺（宽 = 这行字宽，不是整个画面宽）
+            bd_kuang = max(0.0, _ass_shuzi(gs.get("bord"), 0.0))
+            huabi.fillRect(
+                QtCore.QRectF(
+                    x0 - bd_kuang,
+                    di - hang_shang[i] - bd_kuang,
+                    max(1.0, kuan_x + bd_kuang * 2.0),
+                    max(1.0, hang_lh[i] + bd_kuang * 2.0),
+                ),
+                _gs_yanse(gs, "c3", "a3", bei),
+            )
         x_dang = x0
         zhong_x = x0 + kuan_x / 2.0
         ju_dang = lu_huamian           # 这一段眼下待的裁剪（没写 \clip 就是整块画面）
@@ -8910,15 +8936,17 @@ class ShijianZhou(QtWidgets.QWidget):
             self.xuan_zhong.emit(-1)
 
     def quan_xuan_kuai(self):
-        """Ctrl+A：时间轴上**所有轨道**的字幕块全选上
+        """Ctrl+A：时间轴上**所有看得见**的字幕块全选上
 
-        跟框选一条路：选中一批之后喊外面，让字幕列表也整批跟着选上。
-        注意别写成「只选当前这一条轨」—— Ctrl+A 就是全选，一轨一块都不落。
+        被「说话人 / 样式」勾选藏起来的块不算 —— 藏起来的就当你没看见，
+        全选也只选看得见的那些。
         """
         n = len(self._zimu)
         if n <= 0:
             return
-        mu = list(range(n))
+        mu = [i for i in range(n) if i not in self._yin_xu]
+        if not mu:
+            return
         self._xuan_duo = mu
         self._xuan_zhong = mu[-1]
         self._miao_dian = mu[0]
@@ -11977,6 +12005,7 @@ class ShijianZhou(QtWidgets.QWidget):
         a_yin_gui = a_jia_gui = a_xian_gui = None
         a_zhi_qian = a_zhi_hou = None
         a_he_xuan_gui = a_he_zheng_gui = a_chaifen = None
+        a_shijian_fen = None
         mu_qian, mu_hou = [], []
         # ==========================================================
         # 时间轴右键一共两套菜单，按"右键点到的块是不是选中的"分：
@@ -12034,6 +12063,10 @@ class ShijianZhou(QtWidgets.QWidget):
             # 反操作：只选一块也行 —— 会把它跟时间上压着的块一起找出来分轨
             a_chaifen = cai.addAction("拆分到不同轨道（重叠的块各占一轨）")
             a_chaifen.setEnabled(bool(xuan))
+            # 跟上面那个不一样：这个按"时间"分组，同时间的块各占一轨、
+            # 不同时间照旧共用轨道（时间轴空白处那套菜单里也有同一个）
+            a_shijian_fen = cai.addAction("按时间分轨")
+            a_shijian_fen.setEnabled(bool(xuan) or bool(self._zimu))
             cai.addSeparator()
             a_shan = cai.addAction(
                 "删除字幕块（Delete）" if len(xuan) <= 1
@@ -12179,6 +12212,8 @@ class ShijianZhou(QtWidgets.QWidget):
             self.hebing_xuan_gui.emit(list(xuan))
         elif dian_xuan is a_he_zheng_gui:
             self.hebing_zheng_gui.emit(list(xuan))
+        elif dian_xuan is a_shijian_fen:
+            self.shijian_fen_gui.emit()
         elif dian_xuan is a_chaifen:
             self.chaifen_dao_gui(xuan)
         elif dian_xuan is a_zhi_qian:
@@ -17470,9 +17505,10 @@ class VideoWorkDialog(QtWidgets.QDialog):
             hua.shezhi_dingwei_kuai(None)
             return
         mu = [int(x) for x in ban.xuan_zhong_hang()]
-        if len(mu) != 1:
+        if not mu:
             hua.shezhi_dingwei_kuai(None)
             return
+        # 多选时方块挂在第一条上：按住它整批一起拖（AEG 也是整批走）
         # 播放头没压着这条 —— 黄方块收起来（跟遮块那个框一个规矩：这条此刻根本没
         # 出现在画面上，黄方块却全局挂在那儿，看着像它一直贴在画面上）。
         # 正拖着锚点的时候不看时间：不然播放头一跑，手里拖的方块当场没了。
@@ -17572,22 +17608,26 @@ class VideoWorkDialog(QtWidgets.QDialog):
         """
         xu, zu = xin
         mu = [int(x) for x in self.bianji_mianban.xuan_zhong_hang()]
-        if xu is not None and mu != [int(xu)]:
+        # 按下的块不在选中里：只选它（按住谁就是谁）
+        if xu is not None and int(xu) not in mu:
             self._shoudao_xuan_zhong_zimu(int(xu))
             mu = [int(xu)]
-        jd = None
-        if len(mu) == 1:
-            # 先问画面：它真画在哪儿就是哪儿（方块本来就是照它摆的），这样
-            # 一按下去不会跳；问不到（这条此刻不在画面里）才按样式算
-            dian = self.huamian.tiao_maodian(mu[0])
-            if dian is not None:
-                jd = self.huamian.juben_zuobiao(dian)
-        if jd is None:
-            jd = self._zimu_maodian(mu[0]) if mu else None
-        if jd is None:
+        if not mu:
             self._tuo_pos_qi = None
             return
-        self._tuo_pos_qi = [(mu[0], jd)]
+        # 选了几条就整批一起挪：每条各自记下自己现在的锚点，拖的时候统一位移
+        qi_men = []
+        for i in mu:
+            dian = self.huamian.tiao_maodian(i)
+            jd = self.huamian.juben_zuobiao(dian) if dian is not None else None
+            if jd is None:
+                jd = self._zimu_maodian(i)
+            if jd is not None:
+                qi_men.append((i, jd))
+        if not qi_men:
+            self._tuo_pos_qi = None
+            return
+        self._tuo_pos_qi = qi_men
         self._tuo_pos_dian = (float(zu[0]), float(zu[1]))
 
     def _tuo_pos_zhong(self, zu):
@@ -23795,6 +23835,13 @@ class VideoWorkDialog(QtWidgets.QDialog):
             + (f"（替换原有 {jiu} 条）" if jiu else "")
         )
         logger.info(f"视频工作台：载入字幕 {lu}，{len(zimu)} 条")
+        # 选择窗口开着的话，左边说话人 / 样式两列当场重填，不用关掉重开
+        xuan_kuang = getattr(self, "_ss_xuan", None)
+        if xuan_kuang is not None and xuan_kuang.isVisible():
+            try:
+                xuan_kuang._tian_ming_liebiao()
+            except Exception:       # noqa
+                pass
         # 照 AEG：这份字幕里记了上次编辑到哪儿，就接着那儿 —— 选中那一行 +
         # 播放头跳回去（AEG 是打开文件时读 [Aegisub Project Garbage] 恢复）
         if jilu and jilu.get("you"):
@@ -24696,23 +24743,25 @@ class VideoWorkDialog(QtWidgets.QDialog):
             return
         # 取图时刻 = 切片「中间值」那一帧（连中间值的时间微调一起照抄）
         p = self._qiepian_du_peizhi()
+        # 只取时间轴上看得到的块：被说话人 / 样式勾掉藏起来的不该被提取
+        yin = self.shijianzhou.yin_xu_ji()
         if xu_biao is None:
-            mu = [
-                _qiepian_wei_tiao(
-                    (int(a) + int(b)) // 2,
-                    p.get("zhong_moshi"), p.get("zhong_zhi"), self.fps,
-                )
-                for a, b, *_ in zimu
-            ]
+            xu_biao = [i for i in range(len(zimu)) if i not in yin]
         else:
-            mu = [
-                _qiepian_wei_tiao(
-                    (int(zimu[xu][0]) + int(zimu[xu][1])) // 2,
-                    p.get("zhong_moshi"), p.get("zhong_zhi"), self.fps,
-                )
-                for xu in xu_biao
-            ]
-        self._yanse_xu_biao = xu_biao      # None = 全量，索引就是原索引
+            xu_biao = [xu for xu in xu_biao if xu not in yin]
+        if not xu_biao:
+            QtWidgets.QMessageBox.warning(
+                self, "提示", "没有可提取的字幕块（都藏起来了）。"
+            )
+            return
+        mu = [
+            _qiepian_wei_tiao(
+                (int(zimu[xu][0]) + int(zimu[xu][1])) // 2,
+                p.get("zhong_moshi"), p.get("zhong_zhi"), self.fps,
+            )
+            for xu in xu_biao
+        ]
+        self._yanse_xu_biao = xu_biao      # 全量时也是原索引表，映射恒等
         # 描边颜色 / 宽度按面板 ⑨ 上的设置走（这会儿拍个快照，跑起来再改不算这次的）
         se_bian = getattr(self.shezhi_mianban, "yanse_bian_se", None)
         self._yanse_bian_se = (
