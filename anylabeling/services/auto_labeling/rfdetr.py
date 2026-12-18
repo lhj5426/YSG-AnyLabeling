@@ -123,8 +123,9 @@ class RFDETR(Model):
         Returns:
             numpy.ndarray: The pre-processed output.
         """
-        # Convert grayscale to RGB if needed
-        if input_image.mode == "L":
+        # Convert any non-RGB image (L / RGBA / P ...) to RGB, otherwise a
+        # 4-channel image fails the mean/std broadcast below.
+        if input_image.mode != "RGB":
             input_image = input_image.convert("RGB")
 
         # resize with bilinear interpolation
